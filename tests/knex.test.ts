@@ -1,0 +1,123 @@
+import knex from 'knex'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { KnexQueryProvider } from '../src/providers/knex.js'
+
+interface User {
+	id: number
+	name: string
+	age: number
+	email: string
+}
+
+describe('KnexQueryProvider', () => {
+	let db: ReturnType<typeof knex>
+	let provider: KnexQueryProvider
+
+	beforeEach(async () => {
+		// Create an in-memory SQLite database for testing
+		db = knex({
+			client: 'sqlite3',
+			connection: {
+				filename: ':memory:',
+			},
+			useNullAsDefault: true,
+		})
+
+		// Create users table
+		await db.schema.createTable('users', (table) => {
+			table.increments('id').primary()
+			table.string('name')
+			table.integer('age')
+			table.string('email')
+		})
+
+		// Insert test data
+		await db('users').insert([
+			{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
+			{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
+			{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
+			{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+		])
+
+		provider = new KnexQueryProvider(db)
+	})
+
+	afterEach(async () => {
+		await db.destroy()
+	})
+	describe('Basic filtering and projection', () => {
+		it('should filter users by age', async () => {
+			const results = await provider
+				.from<User>('users')
+				.where((u) => u.age > 25)
+				.toArray()
+
+			expect(results).toEqual([
+				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
+				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+			])
+		})
+
+		it('should project specific fields', async () => {
+			const results = await provider
+				.from<User>('users')
+				.select((u) => ({ a: u.name, b: u.age }))
+				.toArray()
+
+			expect(results).toEqual([
+				{ a: 'Alice', b: 25 },
+				{ a: 'Bob', b: 30 },
+				{ a: 'Charlie', b: 20 },
+				{ a: 'David', b: 35 },
+			])
+		})
+	})
+
+	describe('Chaining multiple operations', () => {
+		it('should filter by multiple conditions and transform the results', async () => {
+			const results = await provider
+				.from<User>('users')
+				.where((u) => u.age > 20)
+				.where((u) => u.name.startsWith('A'))
+				.select((u) => ({
+					id: u.id,
+					name: u.name.toUpperCase(),
+					isAdult: u.age >= 18,
+				}))
+				.toArray()
+
+			expect(results).toEqual([
+				{
+					id: 1,
+					name: 'ALICE',
+					isAdult: true,
+				},
+			])
+		})
+	})
+
+	describe('First result retrieval', () => {
+		it('should return the first matching user', async () => {
+			const result = await provider
+				.from<User>('users')
+				.where((u) => u.age > 30)
+				.first()
+
+			expect(result).toEqual({
+				id: 4,
+				name: 'David',
+				age: 35,
+				email: 'david@example.com',
+			})
+		})
+
+		it('should return null when no matches are found', async () => {
+			const result = await provider
+				.from<User>('users')
+				.where((u) => u.age > 100)
+				.first()
+
+			expect(result).toBeNull()
+		})
+	})
+})
