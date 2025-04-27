@@ -1,6 +1,5 @@
 import knex from 'knex'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { KnexQueryProvider } from '../src/providers/knex.js'
+import { KnexQueryProvider } from '../src'
 
 interface User {
 	id: number

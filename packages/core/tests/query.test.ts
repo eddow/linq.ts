@@ -1,5 +1,4 @@
-import { describe, expect, it } from 'vitest'
-import { from } from '../src/query.js'
+import { from } from '../src'
 
 interface User {
 	id: number

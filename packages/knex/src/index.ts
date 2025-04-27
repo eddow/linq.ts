@@ -1,7 +1,16 @@
+import {
+	BaseQuerySource,
+	DbObject,
+	DbOperator,
+	type DbValue,
+	GivenDbValue,
+	type QueryProvider,
+	type QuerySource,
+	VariableDbValue,
+	parseObject,
+	parsePredicate,
+} from '@linq.ts/core'
 import type { Knex } from 'knex'
-import { DbObject, DbOperator, type DbValue, GivenDbValue, VariableDbValue } from '../lx-types.js'
-import { parseObject, parsePredicate } from '../parse.js'
-import { BaseQuerySource, type QueryProvider, type QuerySource } from '../query.js'
 
 // Operator type constants
 const COMPARISON_OPERATORS = ['>', '<', '>=', '<=', '==', '!='] as const
