@@ -24,24 +24,26 @@ export interface QueryProvider {
 /**
  * Base implementation of QuerySource that can be extended by specific providers
  */
-export abstract class BaseQuerySource<Output extends { [K in keyof Output]: LxValue }>
-	implements QuerySource<Output>
+export abstract class BaseQuerySource<Input extends { [K in keyof Input]: LxValue }>
+	implements QuerySource<Input>
 {
 	protected constructor(protected source: any) {}
 
-	abstract where(predicate: (item: Output) => boolean): QuerySource<Output>
-	abstract select<U>(selector: (item: Output) => U): QuerySource<U>
-	abstract toArray(): Promise<Output[]>
+	abstract where(predicate: (item: Input) => boolean): QuerySource<Input>
+	abstract select<Output extends Record<string, LxValue>>(
+		selector: (item: Input) => Output
+	): QuerySource<Output>
+	abstract toArray(): Promise<Input[]>
 
-	async first(): Promise<Output | null> {
+	async first(): Promise<Input | null> {
 		const results = await this.toArray()
 		return results[0] || null
 	}
 
-	async defaultIfEmpty(dft: Output): Promise<Output> {
+	async defaultIfEmpty(dft: Input): Promise<Input> {
 		return (await this.first()) ?? dft
 	}
 
-	abstract orderBy(selector: (item: Output) => any): QuerySource<Output>
-	abstract orderByDescending(selector: (item: Output) => any): QuerySource<Output>
+	abstract orderBy(selector: (item: Input) => any): QuerySource<Input>
+	abstract orderByDescending(selector: (item: Input) => any): QuerySource<Input>
 }

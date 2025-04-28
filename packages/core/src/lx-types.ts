@@ -88,35 +88,29 @@ export class DbObject<Input extends { [K in keyof Input]: LxValue }> {
 	constructor(public readonly properties: AnalyzedObject<Input>) {}
 }
 
-// Operator type constants
-export const COMPARISON_OPERATORS = ['>', '<', '>=', '<=', '==', '!='] as const
-export const ARITHMETIC_OPERATORS = ['+', '-', '*', '/', '%'] as const
-export const STRING_OPERATORS = [
-	'toUpperCase',
-	'toLowerCase',
-	'startsWith',
-	'endsWith',
-	'contains',
-] as const
-export const BOOLEAN_STRING_OPERATORS = ['startsWith', 'endsWith', 'contains'] as const
-
-export type ComparisonOperator = (typeof COMPARISON_OPERATORS)[number]
-export type ArithmeticOperator = (typeof ARITHMETIC_OPERATORS)[number]
-export type StringOperator = (typeof STRING_OPERATORS)[number]
-export type BooleanStringOperator = (typeof BOOLEAN_STRING_OPERATORS)[number]
+export const lxOperators = {
+	comparison: ['>', '<', '>=', '<=', '==', '!='] as const,
+	arithmetic: ['+', '-', '*', '/', '%'] as const,
+	string: ['toUpperCase', 'toLowerCase', 'startsWith', 'endsWith', 'contains'] as const,
+	booleanString: ['startsWith', 'endsWith', 'contains'] as const,
+}
+export type ComparisonOperator = (typeof lxOperators.comparison)[number]
+export type ArithmeticOperator = (typeof lxOperators.arithmetic)[number]
+export type StringOperator = (typeof lxOperators.string)[number]
+export type BooleanStringOperator = (typeof lxOperators.booleanString)[number]
 
 export function isComparisonOperator(op: string): op is ComparisonOperator {
-	return COMPARISON_OPERATORS.includes(op as ComparisonOperator)
+	return lxOperators.comparison.includes(op as ComparisonOperator)
 }
 
 export function isArithmeticOperator(op: string): op is ArithmeticOperator {
-	return ARITHMETIC_OPERATORS.includes(op as ArithmeticOperator)
+	return lxOperators.arithmetic.includes(op as ArithmeticOperator)
 }
 
 export function isStringOperator(op: string): op is StringOperator {
-	return STRING_OPERATORS.includes(op as StringOperator)
+	return lxOperators.string.includes(op as StringOperator)
 }
 
 export function isBooleanStringOperator(op: string): op is BooleanStringOperator {
-	return BOOLEAN_STRING_OPERATORS.includes(op as BooleanStringOperator)
+	return lxOperators.booleanString.includes(op as BooleanStringOperator)
 }
