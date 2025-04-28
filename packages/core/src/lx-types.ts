@@ -1,6 +1,8 @@
 export type LxAtom = number | string | boolean
 export class DbSetValue<Input extends null | LxAtom> {}
-export type LxValue = null | LxAtom | DbSetValue<null | LxAtom>
+
+export type LxObject = { [key: string]: LxValue }
+export type LxValue = null | LxAtom | DbSetValue<null | LxAtom> //| LxObject
 export class DbValue<Input extends LxValue> {}
 export class GivenDbValue<Input extends LxValue> extends DbValue<Input> {
 	constructor(public readonly value: Input) {

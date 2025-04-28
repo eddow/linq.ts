@@ -278,17 +278,15 @@ MariaDB	JSON_ARRAYAGG()	10.2.7 (2017)	Compatible with MySQL syntax.
 SQL Server	FOR JSON PATH	2016	Different syntax but full JSON generation.
 SQLite	json_group_array()	3.38.0 (Feb 2022)	Very recent addition! Not in many Linux distros yet.
 */
-export function toKnexGroupBy<Input, Key extends LxValue, Result extends Record<string, LxValue>>(
-	keySelector: DbObject<{ key: Key }>,
+export function toKnexGroupBy<Input, Key extends LxValue, Result extends LxValue>(
+	keySelector: DbValue<{ key: Key }>,
 	resultSelector: (key: Key, items: Input[]) => Result
 ): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
 	return (query) => {
-		// Get the column names from the key selector
-		const keyProperty = keySelector.properties.key
-		if (!(keyProperty instanceof VariableDbValue)) {
+		if (!(keySelector instanceof VariableDbValue)) {
 			throw new Error('Group by key must be a column name')
 		}
-		const columnName = keyProperty.name
+		const columnName = keySelector.name
 
 		// Build the group by clause with basic aggregations
 		return query

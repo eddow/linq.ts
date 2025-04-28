@@ -191,8 +191,8 @@ describe('KnexQueryProvider', () => {
 					(u) => u.department,
 					(key, items) => ({
 						department: key,
-						count: items.length,
-						averageAge: items.reduce((sum, item) => sum + item.age, 0) / items.length,
+						count: items.count(),
+						averageAge: items.avg((item) => item.age),
 					})
 				)
 				.toArray()
