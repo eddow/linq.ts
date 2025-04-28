@@ -10,7 +10,9 @@
 		"outDir": "dist",
 		"declaration": true,
 		"sourceMap": true,
-		"rootDir": "src"
+		"rootDir": "src",
+		"types": ["node", "jest"],
+		"typeRoots": ["./node_modules/@types", "./src"]
 	},
 	"include": ["src/**/*"],
 	"exclude": ["node_modules", "dist"]

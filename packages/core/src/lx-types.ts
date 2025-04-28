@@ -1,26 +1,26 @@
 export type LxAtom = number | string | boolean
-export class DbSetValue<T extends null | LxAtom> {}
+export class DbSetValue<Input extends null | LxAtom> {}
 export type LxValue = null | LxAtom | DbSetValue<null | LxAtom>
-export class DbValue<T extends LxValue> {}
-export class GivenDbValue<T extends LxValue> extends DbValue<T> {
-	constructor(public readonly value: T) {
+export class DbValue<Input extends LxValue> {}
+export class GivenDbValue<Input extends LxValue> extends DbValue<Input> {
+	constructor(public readonly value: Input) {
 		super()
 	}
 }
 
-export class VariableDbValue<T extends LxValue> extends DbValue<T> {
+export class VariableDbValue<Input extends LxValue> extends DbValue<Input> {
 	constructor(public readonly name: string) {
 		super()
 	}
 }
 
 export interface DbOperation {
-	'=='<T extends number | string | boolean>(...ops: DbValue<T>[]): boolean
-	'!='<T extends number | string | boolean>(...ops: DbValue<T>[]): boolean
-	'<'<T extends number | string | boolean>(...ops: DbValue<T>[]): boolean
-	'>'<T extends number | string | boolean>(...ops: DbValue<T>[]): boolean
-	'<='<T extends number | string | boolean>(...ops: DbValue<T>[]): boolean
-	'>='<T extends number | string | boolean>(...ops: DbValue<T>[]): boolean
+	'=='<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
+	'!='<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
+	'<'<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
+	'>'<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
+	'<='<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
+	'>='<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
 	'&&'(...ops: DbValue<boolean>[]): boolean
 	'||'(...ops: DbValue<boolean>[]): boolean
 
@@ -62,27 +62,61 @@ export interface DbOperation {
 	sqrt(op: DbValue<number>): number
 	tan(op: DbValue<number>): number
 
-	'??'<T extends LxAtom>(op1: DbValue<T | null>, op2: DbValue<T>): T
-	'?:'<T extends LxAtom>(op1: DbValue<boolean>, op2: DbValue<T>, op3: DbValue<T>): T
-	isNull<T extends LxAtom>(op: DbValue<T | null>): boolean
-	isNotNull<T extends LxAtom>(op: DbValue<T | null>): boolean
+	'??'<Input extends LxAtom>(op1: DbValue<Input | null>, op2: DbValue<Input>): Input
+	'?:'<Input extends LxAtom>(op1: DbValue<boolean>, op2: DbValue<Input>, op3: DbValue<Input>): Input
+	isNull<Input extends LxAtom>(op: DbValue<Input | null>): boolean
+	isNotNull<Input extends LxAtom>(op: DbValue<Input | null>): boolean
 
-	//	in<T extends null | LxAtom>(op: DbValue<T>, set: DbSetValue<T>): boolean
+	// in<Input extends null | LxAtom>(op: DbValue<Input>, set: DbSetValue<Input>): boolean
+	// like(op: DbValue<string>, pattern: DbValue<string>): boolean
 }
 
-export class DbOperator<T extends keyof DbOperation> extends DbValue<ReturnType<DbOperation[T]>> {
-	public readonly operators: Parameters<DbOperation[T]>
+export class DbOperator<Op extends keyof DbOperation> extends DbValue<ReturnType<DbOperation[Op]>> {
+	public readonly operators: Parameters<DbOperation[Op]>
 	constructor(
-		public readonly operator: T,
-		...ops: Parameters<DbOperation[T]>
+		public readonly operator: Op,
+		...ops: Parameters<DbOperation[Op]>
 	) {
 		super()
 		this.operators = ops
 	}
 }
-export type AnalyzedObject<T extends Record<string, LxValue>> = {
-	[K in keyof T]: DbValue<T[K]>
+export type AnalyzedObject<Input extends { [K in keyof Input]: LxValue }> = {
+	[K in keyof Input]: DbValue<Input[K]>
 }
-export class DbObject<T extends Record<string, LxValue>> {
-	constructor(public readonly properties: AnalyzedObject<T>) {}
+export class DbObject<Input extends { [K in keyof Input]: LxValue }> {
+	constructor(public readonly properties: AnalyzedObject<Input>) {}
+}
+
+// Operator type constants
+export const COMPARISON_OPERATORS = ['>', '<', '>=', '<=', '==', '!='] as const
+export const ARITHMETIC_OPERATORS = ['+', '-', '*', '/', '%'] as const
+export const STRING_OPERATORS = [
+	'toUpperCase',
+	'toLowerCase',
+	'startsWith',
+	'endsWith',
+	'contains',
+] as const
+export const BOOLEAN_STRING_OPERATORS = ['startsWith', 'endsWith', 'contains'] as const
+
+export type ComparisonOperator = (typeof COMPARISON_OPERATORS)[number]
+export type ArithmeticOperator = (typeof ARITHMETIC_OPERATORS)[number]
+export type StringOperator = (typeof STRING_OPERATORS)[number]
+export type BooleanStringOperator = (typeof BOOLEAN_STRING_OPERATORS)[number]
+
+export function isComparisonOperator(op: string): op is ComparisonOperator {
+	return COMPARISON_OPERATORS.includes(op as ComparisonOperator)
+}
+
+export function isArithmeticOperator(op: string): op is ArithmeticOperator {
+	return ARITHMETIC_OPERATORS.includes(op as ArithmeticOperator)
+}
+
+export function isStringOperator(op: string): op is StringOperator {
+	return STRING_OPERATORS.includes(op as StringOperator)
+}
+
+export function isBooleanStringOperator(op: string): op is BooleanStringOperator {
+	return BOOLEAN_STRING_OPERATORS.includes(op as BooleanStringOperator)
 }

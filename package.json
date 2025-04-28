@@ -7,12 +7,10 @@
 		"packages/*"
 	],
 	"scripts": {
-		"dev": "tsc --watch",
-		"build": "pnpm build:all",
-		"build:all": "pnpm -r build",
+		"dev": "pnpm -r dev",
+		"build": "pnpm -r build",
 		"biome": "biome check --write",
-		"test": "pnpm test:all",
-		"test:all": "pnpm -r test",
+		"test": "pnpm -r test",
 		"test:watch": "jest --watch"
 	},
 	"types": "./dist/index.d.ts",

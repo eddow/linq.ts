@@ -1,57 +1,89 @@
-import type { DbObject, DbValue } from './lx-types.js'
+import type { LxValue } from './lx-types.js'
 
 /**
  * Base interface for all query sources
  */
-export interface QuerySource<T> {
-	where(predicate: (item: T) => boolean): QuerySource<T>
-	select<U extends DbValue<any> | DbObject<any>>(selector: (item: T) => U): QuerySource<U>
-	toArray(): Promise<T[]>
-	first(): Promise<T | null>
+export interface QuerySource<Input> {
+	where(predicate: (item: Input) => boolean): QuerySource<Input>
+	select<Output extends Record<string, LxValue>>(
+		selector: (item: Input) => Output
+	): QuerySource<Output>
+	toArray(): Promise<Input[]>
+	first(): Promise<Input | null>
+	orderBy(selector: (item: Input) => any): QuerySource<Input>
+	orderByDescending(selector: (item: Input) => any): QuerySource<Input>
 }
 
 /**
  * Interface for query providers that can create query sources
  */
 export interface QueryProvider {
-	from<T>(source: any): QuerySource<T>
+	from<Input extends { [K in keyof Input]: LxValue }>(source: any): QuerySource<Input>
 }
 
 /**
  * Base implementation of QuerySource that can be extended by specific providers
  */
-export abstract class BaseQuerySource<T> implements QuerySource<T> {
+export abstract class BaseQuerySource<Output extends { [K in keyof Output]: LxValue }>
+	implements QuerySource<Output>
+{
 	protected constructor(protected source: any) {}
 
-	abstract where(predicate: (item: T) => boolean): QuerySource<T>
-	abstract select<U>(selector: (item: T) => U): QuerySource<U>
-	abstract toArray(): Promise<T[]>
+	abstract where(predicate: (item: Output) => boolean): QuerySource<Output>
+	abstract select<U>(selector: (item: Output) => U): QuerySource<U>
+	abstract toArray(): Promise<Output[]>
 
-	async first(): Promise<T | null> {
+	async first(): Promise<Output | null> {
 		const results = await this.toArray()
 		return results[0] || null
 	}
+
+	abstract orderBy(selector: (item: Output) => any): QuerySource<Output>
+	abstract orderByDescending(selector: (item: Output) => any): QuerySource<Output>
 }
 
 /**
  * Array-specific implementation of QuerySource
  */
-export class ArrayQuerySource<T> extends BaseQuerySource<T> {
-	// biome-ignore lint: The constructor *is* necessary: it makes it public (vs protected) and specifies the type
-	constructor(source: T[]) {
-		super(source)
+export class ArrayQuerySource<Input> implements QuerySource<Input> {
+	constructor(private source: Input[]) {}
+
+	where(predicate: (item: Input) => boolean): QuerySource<Input> {
+		return new ArrayQuerySource<Input>(this.source.filter(predicate))
 	}
 
-	where(predicate: (item: T) => boolean): QuerySource<T> {
-		return new ArrayQuerySource<T>((this.source as T[]).filter(predicate))
+	select<Output extends Record<string, LxValue>>(
+		selector: (item: Input) => Output
+	): QuerySource<Output> {
+		return new ArrayQuerySource<Output>(this.source.map(selector))
 	}
 
-	select<U>(selector: (item: T) => U): QuerySource<U> {
-		return new ArrayQuerySource<U>((this.source as T[]).map(selector))
+	async toArray(): Promise<Input[]> {
+		return this.source
 	}
 
-	async toArray(): Promise<T[]> {
-		return this.source as T[]
+	async first(): Promise<Input | null> {
+		return this.source[0] || null
+	}
+
+	orderBy(selector: (item: Input) => any): QuerySource<Input> {
+		return new ArrayQuerySource<Input>(
+			[...this.source].sort((a, b) => {
+				const aVal = selector(a)
+				const bVal = selector(b)
+				return aVal < bVal ? -1 : aVal > bVal ? 1 : 0
+			})
+		)
+	}
+
+	orderByDescending(selector: (item: Input) => any): QuerySource<Input> {
+		return new ArrayQuerySource<Input>(
+			[...this.source].sort((a, b) => {
+				const aVal = selector(a)
+				const bVal = selector(b)
+				return aVal > bVal ? -1 : aVal < bVal ? 1 : 0
+			})
+		)
 	}
 }
 
@@ -59,14 +91,14 @@ export class ArrayQuerySource<T> extends BaseQuerySource<T> {
  * Array-specific query provider
  */
 export class ArrayQueryProvider implements QueryProvider {
-	from<T>(source: T[]): QuerySource<T> {
-		return new ArrayQuerySource<T>(source)
+	from<Input>(source: Input[]): QuerySource<Input> {
+		return new ArrayQuerySource<Input>(source)
 	}
 }
 
 /**
  * Helper function to create a query from an array
  */
-export function from<T>(source: T[]): QuerySource<T> {
+export function from<Input>(source: Input[]): QuerySource<Input> {
 	return new ArrayQueryProvider().from(source)
 }

@@ -119,4 +119,63 @@ describe('KnexQueryProvider', () => {
 			expect(result).toBeNull()
 		})
 	})
+
+	describe('Ordering', () => {
+		it('should order by a single field', async () => {
+			const results = await provider
+				.from<User>('users')
+				.orderBy((u) => u.age)
+				.toArray()
+
+			expect(results).toEqual([
+				{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
+				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
+				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
+				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+			])
+		})
+
+		it('should order by a single field in descending order', async () => {
+			const results = await provider
+				.from<User>('users')
+				.orderByDescending((u) => u.age)
+				.toArray()
+
+			expect(results).toEqual([
+				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
+				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
+				{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
+			])
+		})
+
+		it('should order by a transformed field', async () => {
+			const results = await provider
+				.from<User>('users')
+				.orderBy((u) => u.name.toUpperCase())
+				.toArray()
+
+			expect(results).toEqual([
+				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
+				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
+				{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
+				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+			])
+		})
+
+		it('should combine ordering with other operations', async () => {
+			const results = await provider
+				.from<User>('users')
+				.where((u) => u.age > 20)
+				.orderBy((u) => u.name)
+				.select((u) => ({ name: u.name, age: u.age }))
+				.toArray()
+
+			expect(results).toEqual([
+				{ name: 'Alice', age: 25 },
+				{ name: 'Bob', age: 30 },
+				{ name: 'David', age: 35 },
+			])
+		})
+	})
 })
