@@ -17,7 +17,7 @@ import {
 	type DbValue,
 	GivenDbValue,
 	VariableDbValue,
-} from './lx-types.js'
+} from './lx-types'
 
 type BinaryOperator = keyof DbOperation
 type UnaryOperator = '!' | '-' | '+'

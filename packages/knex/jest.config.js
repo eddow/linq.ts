@@ -7,7 +7,8 @@ export default {
   },
   moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1',
-    '^@linq.ts/core$': '<rootDir>/../core/src/index.ts'
+    '^@linq.ts/core$': '<rootDir>/node_modules/@linq.ts/core/src/index.ts',
+    '^@linq.ts/core/provide$': '<rootDir>/node_modules/@linq.ts/core/src/provide.ts'
   },
   extensionsToTreatAsEsm: ['.ts'],
 }; 

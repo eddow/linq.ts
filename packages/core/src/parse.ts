@@ -1,6 +1,6 @@
 import { type Expression, type Literal, parse } from 'acorn'
-import { type AnalyzedObject, DbObject, type DbValue, type LxValue } from './lx-types.js'
-import { parseExpression, toDbValue } from './nodes.js'
+import { type AnalyzedObject, DbObject, type DbValue, type LxValue } from './lx-types'
+import { parseExpression, toDbValue } from './nodes'
 export function parseObject<
 	Input extends { [K in keyof Input]: LxValue },
 	Output extends Record<string, LxValue>,

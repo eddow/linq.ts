@@ -9,7 +9,7 @@ import {
 	isBooleanStringOperator,
 	isComparisonOperator,
 	isStringOperator,
-} from '@linq.ts/core'
+} from '@linq.ts/core/provide'
 import type { Knex } from 'knex'
 
 // Private Use Area characters boolean markers

@@ -1,12 +1,5 @@
-import {
-	BaseQuerySource,
-	type LxValue,
-	type QueryProvider,
-	type QuerySource,
-	parseObject,
-	parsePredicate,
-	parseValue,
-} from '@linq.ts/core'
+import { BaseQuerySource, type QueryProvider, type QuerySource } from '@linq.ts/core'
+import { type LxValue, parseObject, parsePredicate, parseValue } from '@linq.ts/core/provide'
 import type { Knex } from 'knex'
 import {
 	type KnexQueryState,
@@ -14,7 +7,7 @@ import {
 	toKnexOrderBy,
 	toKnexSelect,
 	toKnexWhere,
-} from './engine.js'
+} from './engine'
 
 export class KnexQuerySource<
 	Output extends { [K in keyof Output]: LxValue },

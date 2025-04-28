@@ -1,4 +1,4 @@
-import knex from 'knex'
+import knex, { type Knex } from 'knex'
 import { KnexQueryProvider } from '../src'
 
 interface User {
@@ -9,7 +9,7 @@ interface User {
 }
 
 describe('KnexQueryProvider', () => {
-	let db: ReturnType<typeof knex>
+	let db: Knex
 	let provider: KnexQueryProvider
 
 	beforeEach(async () => {
@@ -23,7 +23,7 @@ describe('KnexQueryProvider', () => {
 		})
 
 		// Create users table
-		await db.schema.createTable('users', (table) => {
+		await db.schema.createTable('users', (table: Knex.TableBuilder) => {
 			table.increments('id').primary()
 			table.string('name')
 			table.integer('age')

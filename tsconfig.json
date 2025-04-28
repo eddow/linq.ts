@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+		"target": "ES2022",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"esModuleInterop": true,
+		"strict": true,
+		"skipLibCheck": true,
+		"forceConsistentCasingInFileNames": true,
+		"outDir": "dist",
+		"declaration": true,
+		"sourceMap": true,
+		"types": ["node", "jest"],
+		"baseUrl": ".",
+		"paths": {
+			"@linq.ts/*": ["packages/*/src"]
+		}
+	},
+	"include": [
+		"packages/**/*"
+	],
+	"exclude": [
+		"node_modules",
+		"dist"
+	]
+}

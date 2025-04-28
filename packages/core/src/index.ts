@@ -1,11 +1,12 @@
 // Reexport your entry components here
 
-import type { LxValue } from './lx-types.js'
-import type { QuerySource } from './query.js'
+import type { LxValue } from './lx-types'
+import type { QuerySource } from './query'
 
-export * from './query.js'
-export * from './parse.js'
-export * from './lx-types.js'
+export * from './query'
+export * from './array'
+export * from './parse'
+export * from './lx-types'
 
 export abstract class BaseQuerySource<Input extends { [K in keyof Input]: LxValue }>
 	implements QuerySource<Input>
