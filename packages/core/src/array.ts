@@ -44,6 +44,60 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 			})
 		)
 	}
+
+	groupBy<Key extends LxValue, Result extends Record<string, LxValue>>(
+		keySelector: (item: Input) => Key,
+		resultSelector: (key: Key, items: QuerySource<Input>) => Result
+	): QuerySource<Result> {
+		const groups = new Map<Key, Input[]>()
+		for (const item of this.source) {
+			const key = keySelector(item)
+			const group = groups.get(key) || []
+			group.push(item)
+			groups.set(key, group)
+		}
+
+		const results: Result[] = []
+		for (const [key, items] of groups) {
+			results.push(resultSelector(key, new ArrayQuerySource<Input>(items)))
+		}
+
+		return new ArrayQuerySource<Result>(results)
+	}
+
+	defaultIfEmpty(defaultValue: Input): Promise<Input> {
+		return Promise.resolve(this.source.length === 0 ? defaultValue : this.source[0])
+	}
+
+	count(): Promise<number> {
+		return Promise.resolve(this.source.length)
+	}
+
+	sum(selector: (item: Input) => number): Promise<number> {
+		return Promise.resolve(this.source.reduce((acc, item) => acc + selector(item), 0))
+	}
+
+	avg(selector: (item: Input) => number): Promise<number> {
+		if (this.source.length === 0) {
+			return Promise.resolve(0)
+		}
+		const sum = this.source.reduce((acc, item) => acc + selector(item), 0)
+		return Promise.resolve(sum / this.source.length)
+	}
+
+	min(selector: (item: Input) => number): Promise<number> {
+		if (this.source.length === 0) {
+			return Promise.resolve(0)
+		}
+		return Promise.resolve(Math.min(...this.source.map(selector)))
+	}
+
+	max(selector: (item: Input) => number): Promise<number> {
+		if (this.source.length === 0) {
+			return Promise.resolve(0)
+		}
+		return Promise.resolve(Math.max(...this.source.map(selector)))
+	}
 }
 
 /**

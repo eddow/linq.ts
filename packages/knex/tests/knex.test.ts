@@ -1,19 +1,20 @@
-import knex, { type Knex } from 'knex'
-import { KnexQueryProvider } from '../src'
+import type { Knex } from 'knex'
+import { KnexQueryProvider } from '../src/index'
 
 interface User {
 	id: number
 	name: string
 	age: number
-	email: string
+	department: string
 }
 
 describe('KnexQueryProvider', () => {
 	let db: Knex
 	let provider: KnexQueryProvider
 
-	beforeEach(async () => {
+	beforeAll(async () => {
 		// Create an in-memory SQLite database for testing
+		const { default: knex } = await import('knex')
 		db = knex({
 			client: 'sqlite3',
 			connection: {
@@ -22,28 +23,29 @@ describe('KnexQueryProvider', () => {
 			useNullAsDefault: true,
 		})
 
-		// Create users table
+		// Create a test table
 		await db.schema.createTable('users', (table: Knex.TableBuilder) => {
-			table.increments('id').primary()
+			table.increments('id')
 			table.string('name')
 			table.integer('age')
-			table.string('email')
+			table.string('department')
 		})
 
-		// Insert test data
+		// Insert some test data
 		await db('users').insert([
-			{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
-			{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
-			{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
-			{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+			{ name: 'Alice', age: 25, department: 'HR' },
+			{ name: 'Bob', age: 30, department: 'IT' },
+			{ name: 'Charlie', age: 35, department: 'HR' },
+			{ name: 'David', age: 28, department: 'IT' },
 		])
 
 		provider = new KnexQueryProvider(db)
 	})
 
-	afterEach(async () => {
+	afterAll(async () => {
 		await db.destroy()
 	})
+
 	describe('Basic filtering and projection', () => {
 		it('should filter users by age', async () => {
 			const results = await provider
@@ -52,8 +54,9 @@ describe('KnexQueryProvider', () => {
 				.toArray()
 
 			expect(results).toEqual([
-				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
-				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+				{ id: 2, name: 'Bob', age: 30, department: 'IT' },
+				{ id: 3, name: 'Charlie', age: 35, department: 'HR' },
+				{ id: 4, name: 'David', age: 28, department: 'IT' },
 			])
 		})
 
@@ -66,8 +69,8 @@ describe('KnexQueryProvider', () => {
 			expect(results).toEqual([
 				{ a: 'Alice', b: 25 },
 				{ a: 'Bob', b: 30 },
-				{ a: 'Charlie', b: 20 },
-				{ a: 'David', b: 35 },
+				{ a: 'Charlie', b: 35 },
+				{ a: 'David', b: 28 },
 			])
 		})
 	})
@@ -103,10 +106,10 @@ describe('KnexQueryProvider', () => {
 				.first()
 
 			expect(result).toEqual({
-				id: 4,
-				name: 'David',
+				id: 3,
+				name: 'Charlie',
 				age: 35,
-				email: 'david@example.com',
+				department: 'HR',
 			})
 		})
 
@@ -128,10 +131,10 @@ describe('KnexQueryProvider', () => {
 				.toArray()
 
 			expect(results).toEqual([
-				{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
-				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
-				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
-				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+				{ id: 1, name: 'Alice', age: 25, department: 'HR' },
+				{ id: 4, name: 'David', age: 28, department: 'IT' },
+				{ id: 2, name: 'Bob', age: 30, department: 'IT' },
+				{ id: 3, name: 'Charlie', age: 35, department: 'HR' },
 			])
 		})
 
@@ -142,10 +145,10 @@ describe('KnexQueryProvider', () => {
 				.toArray()
 
 			expect(results).toEqual([
-				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
-				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
-				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
-				{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
+				{ id: 3, name: 'Charlie', age: 35, department: 'HR' },
+				{ id: 2, name: 'Bob', age: 30, department: 'IT' },
+				{ id: 4, name: 'David', age: 28, department: 'IT' },
+				{ id: 1, name: 'Alice', age: 25, department: 'HR' },
 			])
 		})
 
@@ -156,10 +159,10 @@ describe('KnexQueryProvider', () => {
 				.toArray()
 
 			expect(results).toEqual([
-				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
-				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
-				{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
-				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
+				{ id: 1, name: 'Alice', age: 25, department: 'HR' },
+				{ id: 2, name: 'Bob', age: 30, department: 'IT' },
+				{ id: 3, name: 'Charlie', age: 35, department: 'HR' },
+				{ id: 4, name: 'David', age: 28, department: 'IT' },
 			])
 		})
 
@@ -174,7 +177,29 @@ describe('KnexQueryProvider', () => {
 			expect(results).toEqual([
 				{ name: 'Alice', age: 25 },
 				{ name: 'Bob', age: 30 },
-				{ name: 'David', age: 35 },
+				{ name: 'Charlie', age: 35 },
+				{ name: 'David', age: 28 },
+			])
+		})
+	})
+
+	describe('Grouping', () => {
+		it('should group users by department', async () => {
+			const results = await provider
+				.from<User>('users')
+				.groupBy(
+					(u) => u.department,
+					(key, items) => ({
+						department: key,
+						count: items.length,
+						averageAge: items.reduce((sum, item) => sum + item.age, 0) / items.length,
+					})
+				)
+				.toArray()
+
+			expect(results).toEqual([
+				{ department: 'HR', count: 2, averageAge: 30 },
+				{ department: 'IT', count: 2, averageAge: 29 },
 			])
 		})
 	})

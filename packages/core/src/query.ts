@@ -12,6 +12,17 @@ export interface QuerySource<Input> {
 	first(): Promise<Input | null>
 	orderBy(selector: (item: Input) => any): QuerySource<Input>
 	orderByDescending(selector: (item: Input) => any): QuerySource<Input>
+	groupBy<Key extends LxValue, Result extends Record<string, LxValue>>(
+		keySelector: (item: Input) => Key,
+		resultSelector: (key: Key, items: QuerySource<Input>) => Result
+	): QuerySource<Result>
+	defaultIfEmpty(dft: Input): Promise<Input>
+
+	count(): Promise<number>
+	sum(selector: (item: Input) => number): Promise<number>
+	avg(selector: (item: Input) => number): Promise<number>
+	min(selector: (item: Input) => number): Promise<number>
+	max(selector: (item: Input) => number): Promise<number>
 }
 
 /**
@@ -34,16 +45,22 @@ export abstract class BaseQuerySource<Input extends { [K in keyof Input]: LxValu
 		selector: (item: Input) => Output
 	): QuerySource<Output>
 	abstract toArray(): Promise<Input[]>
-
-	async first(): Promise<Input | null> {
-		const results = await this.toArray()
-		return results[0] || null
-	}
+	abstract first(): Promise<Input | null>
+	abstract orderBy(selector: (item: Input) => any): QuerySource<Input>
+	abstract orderByDescending(selector: (item: Input) => any): QuerySource<Input>
+	abstract groupBy<Key extends LxValue, Result extends Record<string, LxValue>>(
+		keySelector: (item: Input) => Key,
+		resultSelector: (key: Key, items: QuerySource<Input>) => Result
+	): QuerySource<Result>
 
 	async defaultIfEmpty(dft: Input): Promise<Input> {
 		return (await this.first()) ?? dft
 	}
+	abstract count(): Promise<number>
+	abstract sum(selector: (item: Input) => number): Promise<number>
+	abstract avg(selector: (item: Input) => number): Promise<number>
 
-	abstract orderBy(selector: (item: Input) => any): QuerySource<Input>
-	abstract orderByDescending(selector: (item: Input) => any): QuerySource<Input>
+	abstract min(selector: (item: Input) => number): Promise<number>
+
+	abstract max(selector: (item: Input) => number): Promise<number>
 }

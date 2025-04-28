@@ -23,7 +23,15 @@ export async function postProcessKnexQuery<Output extends { [K in keyof Output]:
 	return results.map((row: Record<string, any>) => {
 		const convertedRow: any = {}
 		for (const [key, value] of Object.entries(row)) {
-			convertedRow[key] = usedMarkers[value as keyof typeof usedMarkers] ?? value
+			if (key.startsWith('_') && key.endsWith('_values')) {
+				// Handle grouped values
+				const originalKey = key.slice(1, -7) // Remove '_' prefix and '_values' suffix
+				convertedRow[originalKey] = value ? value.split(',') : []
+			} else if (key === '_count') {
+				convertedRow.count = Number.parseInt(value, 10)
+			} else {
+				convertedRow[key] = usedMarkers[value as keyof typeof usedMarkers] ?? value
+			}
 		}
 		return convertedRow as Output
 	})
@@ -256,7 +264,37 @@ export function toKnexOrderBy(
 	}
 }
 
-export interface KnexQueryState<Input extends { [K in keyof Input]: LxValue }> {
+export interface KnexQueryState<Input> {
 	query: Knex.QueryBuilder
 	tableName: string
+}
+/* TODO: engines
+✅ Databases that do support something equivalent
+
+Database	Function	Since Version	Notes
+PostgreSQL	json_agg()	9.4 (2014)	Very strong JSON aggregation support.
+MySQL	JSON_ARRAYAGG()	5.7 (2015)	Native JSON aggregation.
+MariaDB	JSON_ARRAYAGG()	10.2.7 (2017)	Compatible with MySQL syntax.
+SQL Server	FOR JSON PATH	2016	Different syntax but full JSON generation.
+SQLite	json_group_array()	3.38.0 (Feb 2022)	Very recent addition! Not in many Linux distros yet.
+*/
+export function toKnexGroupBy<Input, Key extends LxValue, Result extends Record<string, LxValue>>(
+	keySelector: DbObject<{ key: Key }>,
+	resultSelector: (key: Key, items: Input[]) => Result
+): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
+	return (query) => {
+		// Get the column names from the key selector
+		const keyProperty = keySelector.properties.key
+		if (!(keyProperty instanceof VariableDbValue)) {
+			throw new Error('Group by key must be a column name')
+		}
+		const columnName = keyProperty.name
+
+		// Build the group by clause with basic aggregations
+		return query
+			.select(columnName)
+			.select(query.client.raw('COUNT(*) as _count'))
+			.select(query.client.raw('JSON_GROUP_ARRAY(??) as _values', [columnName]))
+			.groupBy(columnName)
+	}
 }
