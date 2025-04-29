@@ -8,6 +8,7 @@ import {
 } from './lx-types'
 import { parseExpression, toDbValue } from './nodes'
 import type { SubQuerySource } from './query'
+
 export function parseObject<
 	Input extends { [K in keyof Input]: LxValue },
 	Output extends Record<string, LxValue>,
@@ -130,6 +131,19 @@ export function parseGroupResult<
 		throw new Error('Expected a function or arrow function')
 	}
 
+	// Get the function parameters
+	const params = functionNode.params
+	if (params.length !== 2) {
+		throw new Error('Expected exactly two parameters: key and items')
+	}
+
+	const keyParam = params[0]
+	const itemsParam = params[1]
+
+	if (keyParam.type !== 'Identifier' || itemsParam.type !== 'Identifier') {
+		throw new Error('Parameters must be identifiers')
+	}
+
 	// Extract the actual expression from the function body
 	const expr = functionNode.body
 	const properties: Record<string, DbValue<any>> = {}
@@ -138,8 +152,19 @@ export function parseGroupResult<
 		if (prop.type === 'Property') {
 			const key =
 				prop.key.type === 'Identifier' ? prop.key.name : String((prop.key as Literal).value)
-			const value = toDbValue(parseExpression(prop.value as Expression))
-			properties[key] = value
+
+			// Parse the value expression, replacing references to key and items parameters
+			const valueExpr = prop.value as Expression
+			const parsedValue = toDbValue(
+				parseExpression(
+					valueExpr /*, {
+					[keyParam.name]: new VariableDbValue<any>('key'),
+					[itemsParam.name]: new VariableDbValue<any>('items'),
+				}*/
+				)
+			)
+
+			properties[key] = parsedValue
 		}
 		// Skip spread elements and method definitions as they're not supported in our object literals
 	}

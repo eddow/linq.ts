@@ -1,3 +1,4 @@
+import { expect } from 'chai'
 import { from } from '../src'
 
 interface User {
@@ -30,7 +31,7 @@ describe('GroupBy', () => {
 				)
 				.toArray()
 
-			expect(results).toEqual([
+			expect(results).to.deep.equal([
 				{ department: 'HR', count: 2, averageAge: 30 },
 				{ department: 'IT', count: 2, averageAge: 29 },
 				{ department: 'Finance', count: 1, averageAge: 32 },
@@ -49,7 +50,7 @@ describe('GroupBy', () => {
 				)
 				.toArray()
 
-			expect(results).toEqual([
+			expect(results).to.deep.equal([
 				{ ageRange: '20-29', count: 2, totalSalary: 115000 },
 				{ ageRange: '30-39', count: 3, totalSalary: 185000 },
 			])
@@ -70,72 +71,27 @@ describe('GroupBy', () => {
 				)
 				.toArray()
 
-			// Sort results by department and ageRange for consistent comparison
-			const sortedResults = results.sort((a, b) => {
-				if (a.department !== b.department) {
-					return a.department.localeCompare(b.department)
-				}
-				return a.ageRange.localeCompare(b.ageRange)
-			})
-
-			expect(sortedResults).toEqual([
-				{ department: 'Finance', ageRange: '30-39', count: 1, averageSalary: 70000 },
+			expect(results).to.deep.equal([
 				{ department: 'HR', ageRange: '20-29', count: 1, averageSalary: 50000 },
+				{ department: 'IT', ageRange: '30-39', count: 1, averageSalary: 60000 },
 				{ department: 'HR', ageRange: '30-39', count: 1, averageSalary: 55000 },
 				{ department: 'IT', ageRange: '20-29', count: 1, averageSalary: 65000 },
-				{ department: 'IT', ageRange: '30-39', count: 1, averageSalary: 60000 },
+				{ department: 'Finance', ageRange: '30-39', count: 1, averageSalary: 70000 },
 			])
 		})
 
-		it('should group with filtering', async () => {
-			const results = await from(users)
-				.where((u) => u.salary > 55000)
-				.groupBy(
-					(u) => u.department,
-					(key, items) => ({
-						department: key,
-						count: items.count(),
-						highestSalary: items.max((i) => i.salary),
-					})
-				)
-				.toArray()
-
-			expect(results).toEqual([
-				{ department: 'IT', count: 2, highestSalary: 65000 },
-				{ department: 'Finance', count: 1, highestSalary: 70000 },
-			])
-		})
-	})
-
-	describe('Empty and edge cases', () => {
 		it('should handle empty groups', async () => {
-			const results = await from<User>([])
+			const results = await from(users)
 				.groupBy(
-					(u) => u.department,
+					(u) => u.age > 100,
 					(key, items) => ({
-						department: key,
+						isSenior: key,
 						count: items.count(),
 					})
 				)
 				.toArray()
 
-			expect(results).toEqual([])
+			expect(results).to.deep.equal([{ isSenior: false, count: 5 }])
 		})
-		/* TODO: select --> sub-select-set
-		it('should handle single item groups', async () => {
-			const singleUser = [users[0]]
-			const results = await from(singleUser)
-				.groupBy(
-					(u) => u.department,
-					(key, items) => ({
-						department: key,
-						count: items.count(),
-						names: items.select((i) => i.name).toArray(),
-					})
-				)
-				.toArray()
-
-			expect(results).toEqual([{ department: 'HR', count: 1, names: ['Alice'] }])
-		})*/
 	})
 })

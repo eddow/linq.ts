@@ -1,12 +1,10 @@
 import {
 	BaseQuerySource,
+	type LxObject,
+	type LxValue,
 	type QueryProvider,
 	type QuerySource,
 	type SubQuerySource,
-} from '@linq.ts/core'
-import {
-	type LxObject,
-	type LxValue,
 	parseGroupResult,
 	parseObject,
 	parsePredicate,

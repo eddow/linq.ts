@@ -10,10 +10,11 @@
 		"outDir": "dist",
 		"declaration": true,
 		"sourceMap": true,
-		"types": ["node", "jest"],
+		"types": ["mocha", "chai", "node"],
 		"baseUrl": ".",
 		"paths": {
-			"@linq.ts/*": ["packages/*/src"]
+			"@linq.ts/*": ["packages/*/src"],
+			"knex": ["node_modules/knex"]
 		}
 	},
 	"include": [

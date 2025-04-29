@@ -1,15 +1,4 @@
-import type {
-	UnaryExpression as AcornUnaryExpression,
-	BinaryExpression,
-	CallExpression,
-	ConditionalExpression,
-	Expression,
-	Identifier,
-	Literal,
-	MemberExpression,
-	PrivateIdentifier,
-	SequenceExpression,
-} from 'acorn'
+import type { Expression, Identifier, PrivateIdentifier } from 'acorn'
 import {
 	DbObject,
 	type DbOperation,
@@ -43,175 +32,122 @@ type PredicateNode =
 	| { type: 'literal'; value: any }
 	| { type: 'identifier'; name: string }
 
-export function toDbValue(node: PredicateNode): DbValue<any> | DbObject<any> {
+export function toDbValue(
+	node: PredicateNode,
+	variableMap: Record<string, DbValue<any>>
+): DbValue<any> {
 	switch (node.type) {
 		case 'binary': {
-			const left = toDbValue(node.left)
-			const right = toDbValue(node.right)
+			const left = toDbValue(node.left, variableMap)
+			const right = toDbValue(node.right, variableMap)
 			return new DbOperator(node.operator, left, right)
 		}
 		case 'unary': {
-			const argument = toDbValue(node.argument)
+			const argument = toDbValue(node.argument, variableMap)
 			return new DbOperator(node.operator, argument)
 		}
 		case 'ternary': {
-			const condition = toDbValue(node.condition)
-			const consequent = toDbValue(node.consequent)
-			const alternate = toDbValue(node.alternate)
+			const condition = toDbValue(node.condition, variableMap)
+			const consequent = toDbValue(node.consequent, variableMap)
+			const alternate = toDbValue(node.alternate, variableMap)
 			return new DbOperator(node.operator, condition, consequent, alternate)
 		}
 		case 'call': {
-			const args = node.args.map((arg) => toDbValue(arg))
+			const args = node.args.map((arg) => toDbValue(arg, variableMap))
 			return new DbOperator(node.name as keyof DbOperation, ...args)
 		}
 		case 'object': {
 			const properties: Record<string, DbValue<any>> = {}
 			for (const { key, value } of node.properties) {
-				properties[key] = toDbValue(value)
+				properties[key] = toDbValue(value, variableMap)
 			}
 			return new DbObject(properties)
 		}
 		case 'member': {
-			return new VariableDbValue(node.property)
+			return new VariableDbValue(node.property, variableMap)
 		}
 		case 'literal': {
 			return new GivenDbValue(node.value)
 		}
 		case 'identifier': {
-			return new VariableDbValue(node.name)
+			return new VariableDbValue(node.name, variableMap)
 		}
 	}
 	throw new Error(`Unsupported node type: ${(node as any).type}`)
 }
 
-export function parseExpression(expr: Expression | PrivateIdentifier): PredicateNode {
-	if (expr.type === 'SequenceExpression') {
-		const seqExpr = expr as SequenceExpression
-		// Take the last expression in the sequence
-		return parseExpression(seqExpr.expressions[seqExpr.expressions.length - 1])
+const jsOperators: Record<string, undefined | keyof DbOperation> = {
+	'==': '=',
+	'!=': '!=',
+	'===': '=',
+	'!==': '!=',
+}
+
+export function parseExpression(
+	expr: Expression | PrivateIdentifier,
+	variableMap: Record<string, DbValue<any>> = {}
+): PredicateNode {
+	if (expr.type === 'Identifier') {
+		const name = expr.name
+		if (name in variableMap) {
+			return { type: 'member', property: (variableMap[name] as VariableDbValue<any>).name }
+		}
+		return { type: 'identifier', name }
+	}
+
+	if (expr.type === 'Literal') {
+		return { type: 'literal', value: expr.value }
+	}
+
+	if (expr.type === 'MemberExpression') {
+		const property = (expr.property as Identifier | PrivateIdentifier).name
+		return { type: 'member', property }
 	}
 
 	if (expr.type === 'BinaryExpression') {
-		const binExpr = expr as BinaryExpression
-		const operatorMap: Record<string, BinaryOperator> = {
-			'===': '==',
-			'==': '==',
-			'!==': '!=',
-			'!=': '!=',
-			'<': '<',
-			'>': '>',
-			'<=': '<=',
-			'>=': '>=',
-			'&&': '&&',
-			'||': '||',
-			'+': '+',
-			'-': '-',
-			'*': '*',
-			'/': '/',
-			'%': '%',
-		}
-
-		const operator = operatorMap[binExpr.operator]
-		if (!operator) {
-			throw new Error(`Unsupported binary operator: ${binExpr.operator}`)
-		}
-
-		// Handle chained operations like a + b + c
-		if (
-			binExpr.left.type === 'BinaryExpression' &&
-			(binExpr.left as BinaryExpression).operator === binExpr.operator
-		) {
-			const leftBin = binExpr.left as BinaryExpression
-			return {
-				type: 'call',
-				name: operator,
-				args: [
-					parseExpression(leftBin.left),
-					parseExpression(leftBin.right),
-					parseExpression(binExpr.right),
-				],
-			}
-		}
-
+		const operator = (jsOperators[expr.operator] ?? expr.operator) as BinaryOperator
 		return {
 			type: 'binary',
 			operator,
-			left: parseExpression(binExpr.left),
-			right: parseExpression(binExpr.right),
+			left: parseExpression(expr.left, variableMap),
+			right: parseExpression(expr.right, variableMap),
 		}
 	}
 
 	if (expr.type === 'UnaryExpression') {
-		const unaryExpr = expr as AcornUnaryExpression
-		const operatorMap: Record<string, UnaryOperator> = {
-			'!': '!',
-			'-': '-',
-			'+': '+',
-		}
-
-		const operator = operatorMap[unaryExpr.operator]
-		if (!operator) {
-			throw new Error(`Unsupported unary operator: ${unaryExpr.operator}`)
-		}
-
+		const operator = expr.operator as UnaryOperator
 		return {
 			type: 'unary',
 			operator,
-			argument: parseExpression(unaryExpr.argument),
+			argument: parseExpression(expr.argument, variableMap),
 		}
 	}
 
 	if (expr.type === 'ConditionalExpression') {
-		const condExpr = expr as ConditionalExpression
 		return {
 			type: 'ternary',
 			operator: '?:',
-			condition: parseExpression(condExpr.test),
-			consequent: parseExpression(condExpr.consequent),
-			alternate: parseExpression(condExpr.alternate),
+			condition: parseExpression(expr.test, variableMap),
+			consequent: parseExpression(expr.consequent, variableMap),
+			alternate: parseExpression(expr.alternate, variableMap),
 		}
 	}
 
 	if (expr.type === 'CallExpression') {
-		const callExpr = expr as CallExpression
-		const callee = callExpr.callee
-
+		const callee = expr.callee
 		if (callee.type === 'MemberExpression') {
-			const memberExpr = callee as MemberExpression
-			const property = (memberExpr.property as Identifier | PrivateIdentifier).name
-			const object = parseExpression(memberExpr.object as Expression)
+			const property = (callee.property as Identifier | PrivateIdentifier).name
+			const applied = parseExpression(callee.object as Expression, variableMap)
 			return {
 				type: 'call',
 				name: property,
-				args: [object, ...callExpr.arguments.map((arg) => parseExpression(arg as Expression))],
+				args: [
+					applied,
+					...expr.arguments.map((arg) => parseExpression(arg as Expression, variableMap)),
+				],
 			}
 		}
-
-		if (callee.type !== 'Identifier') {
-			throw new Error('Function calls must use an identifier or member expression')
-		}
-
-		return {
-			type: 'call',
-			name: callee.name,
-			args: callExpr.arguments.map((arg) => parseExpression(arg as Expression)),
-		}
-	}
-
-	if (expr.type === 'MemberExpression') {
-		const memberExpr = expr as MemberExpression
-		const property = (memberExpr.property as Identifier | PrivateIdentifier).name
-		return { type: 'member', property }
-	}
-
-	if (expr.type === 'Literal') {
-		const literalExpr = expr as Literal
-		return { type: 'literal', value: literalExpr.value }
-	}
-
-	if (expr.type === 'Identifier') {
-		const identExpr = expr as Identifier
-		return { type: 'identifier', name: identExpr.name }
+		throw new Error('Unsupported call expression')
 	}
 
 	throw new Error(`Unsupported expression type: ${expr.type}`)

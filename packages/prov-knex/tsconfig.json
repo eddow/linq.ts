@@ -10,7 +10,7 @@
 		"outDir": "dist",
 		"declaration": true,
 		"sourceMap": true,
-		"types": ["node", "jest"],
+		"types": ["mocha", "chai", "node"],
 		"rootDir": "src",
 		"typeRoots": ["./node_modules/@types", "./src"]
 	},

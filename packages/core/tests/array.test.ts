@@ -1,3 +1,4 @@
+import { expect } from 'chai'
 import { from } from '../src'
 
 interface User {
@@ -21,7 +22,7 @@ describe('ArrayQuerySource', () => {
 				.where((u) => u.age > 25)
 				.toArray()
 
-			expect(results).toEqual([
+			expect(results).to.deep.equal([
 				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
 				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
 			])
@@ -32,7 +33,7 @@ describe('ArrayQuerySource', () => {
 				.select((u) => ({ a: u.name, b: u.age }))
 				.toArray()
 
-			expect(results).toEqual([
+			expect(results).to.deep.equal([
 				{ a: 'Alice', b: 25 },
 				{ a: 'Bob', b: 30 },
 				{ a: 'Charlie', b: 20 },
@@ -47,7 +48,7 @@ describe('ArrayQuerySource', () => {
 				.orderBy((u) => u.age)
 				.toArray()
 
-			expect(results).toEqual([
+			expect(results).to.deep.equal([
 				{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
 				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
 				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
@@ -60,7 +61,7 @@ describe('ArrayQuerySource', () => {
 				.orderByDescending((u) => u.age)
 				.toArray()
 
-			expect(results).toEqual([
+			expect(results).to.deep.equal([
 				{ id: 4, name: 'David', age: 35, email: 'david@example.com' },
 				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
 				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
@@ -73,7 +74,7 @@ describe('ArrayQuerySource', () => {
 				.orderBy((u) => u.name.toUpperCase())
 				.toArray()
 
-			expect(results).toEqual([
+			expect(results).to.deep.equal([
 				{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
 				{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
 				{ id: 3, name: 'Charlie', age: 20, email: 'charlie@example.com' },
@@ -88,11 +89,33 @@ describe('ArrayQuerySource', () => {
 				.select((u) => ({ name: u.name, age: u.age }))
 				.toArray()
 
-			expect(results).toEqual([
+			expect(results).to.deep.equal([
 				{ name: 'Alice', age: 25 },
 				{ name: 'Bob', age: 30 },
 				{ name: 'David', age: 35 },
 			])
+		})
+	})
+
+	describe('First and defaultIfEmpty', () => {
+		it('should get first user', async () => {
+			const result = await from(users).first()
+			expect(result).to.deep.equal(users[0])
+		})
+
+		it('should return null for empty query', async () => {
+			const result = await from(users)
+				.where((u) => u.age > 100)
+				.first()
+			expect(result).to.be.null
+		})
+
+		it('should return default value for empty query', async () => {
+			const defaultUser: User = { id: 0, name: 'Default', age: 0, email: 'default@example.com' }
+			const result = await from(users)
+				.where((u) => u.age > 100)
+				.defaultIfEmpty(defaultUser)
+			expect(result).to.deep.equal(defaultUser)
 		})
 	})
 })

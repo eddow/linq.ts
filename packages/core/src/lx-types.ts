@@ -1,23 +1,57 @@
 export type LxAtom = number | string | boolean
-export class DbSetValue<Input extends null | LxAtom> {}
-
 export type LxObject = { [key: string]: LxValue }
-export type LxValue = null | LxAtom | DbSetValue<null | LxAtom> //| LxObject
-export class DbValue<Input extends LxValue> {}
+export type LxValue = null | LxAtom
+export type DbType = 'number' | 'string' | 'boolean' | 'null' | { [key: string]: DbType }
+export abstract class DbValue<Input extends LxValue | LxObject> {
+	abstract type: DbType
+}
+
+// TODO: finish and use type inference + checking
+export class DbObject<Input extends LxObject> extends DbValue<Input> {
+	constructor(public readonly properties: AnalyzedObject<Input>) {
+		super()
+	}
+	get type(): DbType {
+		return 'null' //TODO
+	}
+}
+
+export class TypeMismatchError extends Error {
+	constructor(actual: DbType, expected: DbType[]) {
+		super(`Type mismatch: expected ${expected.join('|')}, got ${actual}`)
+	}
+}
+
+function typed(type: string | DbType, ...types: DbType[]) {
+	const asDbType = typeof type === 'string' ? (type as DbType) : type
+	if (!types.includes(asDbType)) {
+		throw new TypeMismatchError(asDbType, types)
+	}
+	return asDbType
+}
+
 export class GivenDbValue<Input extends LxValue> extends DbValue<Input> {
 	constructor(public readonly value: Input) {
 		super()
 	}
+	get type(): DbType {
+		return typed(typeof this.value, 'number', 'string', 'boolean', 'null')
+	}
 }
 
 export class VariableDbValue<Input extends LxValue> extends DbValue<Input> {
-	constructor(public readonly name: string) {
+	public readonly type: DbType
+	constructor(
+		public readonly name: string,
+		variableMap: Record<string, DbValue<any>>
+	) {
 		super()
+		this.type = variableMap[name].type
 	}
 }
 
 export interface DbOperation {
-	'=='<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
+	'='<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
 	'!='<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
 	'<'<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
 	'>'<Input extends number | string | boolean>(...ops: DbValue<Input>[]): boolean
@@ -72,26 +106,78 @@ export interface DbOperation {
 	// in<Input extends null | LxAtom>(op: DbValue<Input>, set: DbSetValue<Input>): boolean
 	// like(op: DbValue<string>, pattern: DbValue<string>): boolean
 }
-
+export class OperandsMismatchError extends Error {
+	constructor(expected: DbType[], actual: DbType[]) {
+		super(`Operands mismatch: expected ${expected.join('|')}, got ${actual}`)
+	}
+}
 export class DbOperator<Op extends keyof DbOperation> extends DbValue<ReturnType<DbOperation[Op]>> {
-	public readonly operators: Parameters<DbOperation[Op]>
+	public readonly operands: (DbValue<any> | DbObject<any>)[] //Parameters<DbOperation[Op]>
 	constructor(
 		public readonly operator: Op,
-		...ops: Parameters<DbOperation[Op]>
+		...operands: (DbValue<any> | DbObject<any>)[] /*Parameters<DbOperation[Op]>*/
 	) {
 		super()
-		this.operators = ops
+		this.operands = operands
+	}
+	get type(): DbType {
+		/* TODO: validate
+		const expectedTypes = this.getExpectedTypes()
+		const actualTypes = this.operands.map((op) => op?.type ?? 'null')
+
+		if (!this.areTypesCompatible(expectedTypes, actualTypes)) {
+			throw new OperandsMismatchError(expectedTypes, actualTypes)
+		}*/
+
+		return this.getResultType()
+	}
+	private getResultType(): DbType {
+		switch (this.operator) {
+			case '=':
+			case '!=':
+			case '<':
+			case '>':
+			case '<=':
+			case '>=':
+			case '&&':
+			case '||':
+			case '!':
+			case 'contains':
+			case 'startsWith':
+			case 'endsWith':
+			case 'isEmpty':
+			case 'isNullOrEmpty':
+			case 'isNotNull':
+				return 'boolean'
+			case '+':
+			case '*':
+			case '-':
+			case '/':
+			case '%':
+			case 'indexOf':
+			case 'length':
+				return 'number'
+			case 'substring':
+			case 'toLowerCase':
+			case 'toUpperCase':
+			case 'trim':
+			case 'concat':
+			case 'replace':
+				return 'string'
+			case '??':
+			case '?:':
+				return this.operands[1]?.type ?? 'null'
+			default:
+				return 'number'
+		}
 	}
 }
 export type AnalyzedObject<Input extends { [K in keyof Input]: LxValue }> = {
 	[K in keyof Input]: DbValue<Input[K]>
 }
-export class DbObject<Input extends { [K in keyof Input]: LxValue }> {
-	constructor(public readonly properties: AnalyzedObject<Input>) {}
-}
 
 export const lxOperators = {
-	comparison: ['>', '<', '>=', '<=', '==', '!='] as const,
+	comparison: ['>', '<', '>=', '<=', '=', '!='] as const,
 	arithmetic: ['+', '-', '*', '/', '%'] as const,
 	string: ['toUpperCase', 'toLowerCase', 'startsWith', 'endsWith', 'contains'] as const,
 	booleanString: ['startsWith', 'endsWith', 'contains'] as const,

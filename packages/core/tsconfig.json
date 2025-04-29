@@ -11,7 +11,7 @@
 		"declaration": true,
 		"sourceMap": true,
 		"rootDir": "src",
-		"types": ["node", "jest"],
+		"types": ["mocha", "chai", "node"],
 		"typeRoots": ["./node_modules/@types", "./src"]
 	},
 	"include": ["src/**/*"],
