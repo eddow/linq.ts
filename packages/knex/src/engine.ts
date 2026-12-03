@@ -3,8 +3,6 @@ import {
 	DbOperator,
 	type DbValue,
 	DbAtom,
-	type LxObject,
-	type LxValue,
 	DbVariable,
 	isArithmeticOperator,
 	isBooleanStringOperator,
@@ -16,9 +14,7 @@ import type { Knex } from 'knex'
 const booleanMarkers = { false: '\uEE10', true: '\uEE11' }
 const usedMarkers = { '\uEE10': false, '\uEE11': true }
 
-export async function postProcessKnexQuery<Output extends { [K in keyof Output]: LxValue }>(
-	output: Promise<Output[]>
-): Promise<Output[]> {
+export async function postProcessKnexQuery<Output extends object>(output: Promise<Output[]>): Promise<Output[]> {
 	const results = await output
 	return results.map((row: Record<string, any>) => {
 		const convertedRow: any = {}
@@ -38,7 +34,13 @@ export async function postProcessKnexQuery<Output extends { [K in keyof Output]:
 }
 export interface SqlExpr {
 	text: string
-	bindings: unknown[]
+	bindings: string[] | number[] | (string | number | boolean | null)[] | any[]
+}
+
+/** Table aliases available when compiling inside a join projection/keys. */
+export interface KnexScope {
+	outerAlias: string
+	innerAlias: string
 }
 
 function boolMarker(value: boolean): string {
@@ -56,6 +58,21 @@ function paren(e: SqlExpr): SqlExpr {
 	return { text: `(${e.text})`, bindings: e.bindings }
 }
 
+/** `client.raw` with our `SqlExpr` bindings (knex types want `string[]`-ish). */
+function knexRaw(client: { raw: Knex['raw'] }, text: string, bindings: SqlExpr['bindings']): Knex.Raw {
+	return client.raw(text, bindings as string[])
+}
+
+/** `alias.column` for join-scoped compilation; unscoped → error (no alias yet). */
+function qualified(alias: string | undefined, column: string): SqlExpr {
+	if (!alias) {
+		throw new Error(
+			`Join-scoped column '${column}' compiled outside a join: this is a provider bug.`
+		)
+	}
+	return { text: '??.??', bindings: [alias, column] }
+}
+
 /** CASE WHEN <cond> THEN <marker-true> ELSE <marker-false> END — the
  *  cross-dialect boolean encoding until native booleans land. */
 function booleanCase(cond: SqlExpr): SqlExpr {
@@ -69,8 +86,26 @@ function booleanCase(cond: SqlExpr): SqlExpr {
  * Total translation of a `DbValue` AST to parameterized SQL.
  * Identifiers → `??`, values → `?`. Never interpolates a value.
  */
-export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): SqlExpr {
+export function toKnexExpr(
+	node: DbValue | DbObject<any>,
+	whereMode = false,
+	scope?: KnexScope
+): SqlExpr {
 	if (node instanceof DbVariable) {
+		// Inside join projections/keys, `__outer.col` / `__inner.col`
+		// qualify the column with the table alias so `inner join ... as j1`
+		// doesn't produce ambiguous column references.
+		if (node.name.startsWith('__outer.')) {
+			return qualified(scope?.outerAlias, node.name.slice('__outer.'.length))
+		}
+		if (node.name.startsWith('__inner.')) {
+			return qualified(scope?.innerAlias, node.name.slice('__inner.'.length))
+		}
+		if (node.name === '__outer' || node.name === '__inner') {
+			throw new Error(
+				`Bare '${node.name}' has no column: use '${node.name}.<column>' (e.g. o => o.id).`
+			)
+		}
 		return { text: '??', bindings: [node.name] }
 	}
 
@@ -92,8 +127,8 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 				throw new Error(`Comparison operator '${op}' requires exactly 2 operands`)
 			}
 			const [left, right] = operands as DbValue[]
-			const l = toKnexExpr(left, whereMode)
-			const r = toKnexExpr(right, whereMode)
+			const l = toKnexExpr(left, whereMode, scope)
+			const r = toKnexExpr(right, whereMode, scope)
 			if (right instanceof DbAtom && right.value === null) {
 				return { text: `${l.text} IS NULL`, bindings: l.bindings }
 			}
@@ -109,13 +144,13 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 				throw new Error(`Logical operator '${op}' requires at least 2 operands`)
 			}
 			const sep = op === '&&' ? ' AND ' : ' OR '
-			return paren(combine((operands as DbValue[]).map((o) => toKnexExpr(o, whereMode)), sep))
+			return paren(combine((operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope)), sep))
 		}
 		if (op === '!') {
 			if (operands.length !== 1) {
 				throw new Error(`Operator '!' requires exactly 1 operand`)
 			}
-			const inner = toKnexExpr(operands[0] as DbValue, whereMode)
+			const inner = toKnexExpr(operands[0] as DbValue, whereMode, scope)
 			return { text: `(NOT ${inner.text})`, bindings: inner.bindings }
 		}
 
@@ -134,12 +169,12 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 				(left instanceof DbAtom && typeof left.value === 'string') ||
 				(right instanceof DbAtom && typeof right.value === 'string')
 			if (op === '+' && isStringConcat) {
-				const l = toKnexExpr(left, whereMode)
-				const r = toKnexExpr(right, whereMode)
+				const l = toKnexExpr(left, whereMode, scope)
+				const r = toKnexExpr(right, whereMode, scope)
 				return combine([l, r], ' || ')
 			}
-			const l = toKnexExpr(left, whereMode)
-			const r = toKnexExpr(right, whereMode)
+			const l = toKnexExpr(left, whereMode, scope)
+			const r = toKnexExpr(right, whereMode, scope)
 			return paren(combine([l, r], ` ${op} `))
 		}
 
@@ -148,7 +183,7 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 			if (operands.length !== 1) {
 				throw new Error(`Operator '${op}' requires exactly 1 operand`)
 			}
-			const inner = toKnexExpr(operands[0] as DbValue, whereMode)
+			const inner = toKnexExpr(operands[0] as DbValue, whereMode, scope)
 			const keyword = op === 'isNull' ? 'IS NULL' : 'IS NOT NULL'
 			return { text: `(${inner.text} ${keyword})`, bindings: inner.bindings }
 		}
@@ -156,14 +191,14 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 			if (operands.length !== 2) {
 				throw new Error(`Operator '??' requires exactly 2 operands`)
 			}
-			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode))
+			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope))
 			return { text: `COALESCE(${parts[0].text}, ${parts[1].text})`, bindings: parts.flatMap((p) => p.bindings) }
 		}
 		if (op === '?:') {
 			if (operands.length !== 3) {
 				throw new Error(`Operator '?:' requires exactly 3 operands`)
 			}
-			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode))
+			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope))
 			return {
 				text: `(CASE WHEN ${parts[0].text} THEN ${parts[1].text} ELSE ${parts[2].text} END)`,
 				bindings: parts.flatMap((p) => p.bindings),
@@ -176,28 +211,28 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 				throw new Error(`Operator '${op}' requires exactly 1 operand`)
 			}
 			const sqlFunc = op === 'toUpperCase' ? 'UPPER' : 'LOWER'
-			const inner = toKnexExpr(operands[0] as DbValue, whereMode)
+			const inner = toKnexExpr(operands[0] as DbValue, whereMode, scope)
 			return { text: `${sqlFunc}(${inner.text})`, bindings: inner.bindings }
 		}
 		if (op === 'trim') {
 			if (operands.length !== 1) {
 				throw new Error(`Operator 'trim' requires exactly 1 operand`)
 			}
-			const inner = toKnexExpr(operands[0] as DbValue, whereMode)
+			const inner = toKnexExpr(operands[0] as DbValue, whereMode, scope)
 			return { text: `TRIM(${inner.text})`, bindings: inner.bindings }
 		}
 		if (op === 'length') {
 			if (operands.length !== 1) {
 				throw new Error(`Operator 'length' requires exactly 1 operand`)
 			}
-			const inner = toKnexExpr(operands[0] as DbValue, whereMode)
+			const inner = toKnexExpr(operands[0] as DbValue, whereMode, scope)
 			return { text: `LENGTH(${inner.text})`, bindings: inner.bindings }
 		}
 		if (op === 'substring') {
 			if (operands.length < 2 || operands.length > 3) {
 				throw new Error(`Operator 'substring' requires 2 or 3 operands`)
 			}
-			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode))
+			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope))
 			// JS substring is 0-based, SQL SUBSTR is 1-based: shift start by +1
 			const length = parts[2] ? `, ${parts[2].text}` : ''
 			return {
@@ -209,7 +244,7 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 			if (operands.length !== 2) {
 				throw new Error(`Operator 'indexOf' requires exactly 2 operands`)
 			}
-			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode))
+			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope))
 			// SQL INSTR is 1-based (0 = not found), JS indexOf is 0-based (-1)
 			return {
 				text: `(INSTR(${parts[0].text}, ${parts[1].text}) - 1)`,
@@ -220,7 +255,7 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 			if (operands.length !== 3) {
 				throw new Error(`Operator 'replace' requires exactly 3 operands`)
 			}
-			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode))
+			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope))
 			return {
 				text: `REPLACE(${parts[0].text}, ${parts[1].text}, ${parts[2].text})`,
 				bindings: parts.flatMap((p) => p.bindings),
@@ -230,7 +265,18 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 			if (operands.length === 0) {
 				throw new Error(`Operator 'concat' requires at least 1 operand`)
 			}
-			return combine((operands as DbValue[]).map((o) => toKnexExpr(o, whereMode)), ' || ')
+			return combine((operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope)), ' || ')
+		}
+
+		// --- Math.floor/ceil/round/abs → SQL (also used for expression decade keys) ---
+		if (op === 'floor' || op === 'ceil' || op === 'round' || op === 'abs') {
+			if (operands.length !== 1) {
+				throw new Error(`Operator '${op}' requires exactly 1 operand`)
+			}
+			const sqlFunc =
+				op === 'floor' ? 'FLOOR' : op === 'ceil' ? 'CEIL' : op === 'round' ? 'ROUND' : 'ABS'
+			const inner = toKnexExpr(operands[0] as DbValue, whereMode, scope)
+			return { text: `${sqlFunc}(${inner.text})`, bindings: inner.bindings }
 		}
 
 		// --- string predicates → boolean CASE in select, bare condition in WHERE ---
@@ -244,7 +290,7 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 					`String operator '${op}' requires a literal search argument, got a column or expression`
 				)
 			}
-			const s = toKnexExpr(str, whereMode)
+			const s = toKnexExpr(str, whereMode, scope)
 			const cond: SqlExpr =
 				op === 'contains'
 					? { text: `INSTR(${s.text}, ?) > 0`, bindings: [...s.bindings, search.value] }
@@ -254,7 +300,7 @@ export function toKnexExpr(node: DbValue | DbObject<any>, whereMode = false): Sq
 			return whereMode ? cond : booleanCase(cond)
 		}
 		if (op === 'isEmpty' || op === 'isNullOrEmpty' || op === 'like') {
-			const inner = toKnexExpr(operands[0] as DbValue, whereMode)
+			const inner = toKnexExpr(operands[0] as DbValue, whereMode, scope)
 			const cond: SqlExpr =
 				op === 'isEmpty'
 					? { text: `LENGTH(${inner.text}) = 0`, bindings: inner.bindings }
@@ -296,7 +342,7 @@ function likePattern(op: string, search: unknown): string {
 export function toKnexWhere(predicate: DbValue): (query: any) => any {
 	return (query) => {
 		const expr = toKnexExpr(predicate, true)
-		return query.whereRaw(expr.text, expr.bindings)
+		return query.whereRaw(expr.text, expr.bindings as string[])
 	}
 }
 
@@ -312,14 +358,14 @@ export function toKnexSelect(selector: DbValue | DbObject<any>): (query: any) =>
 				// Boolean-typed expressions need the marker CASE or sqlite
 				// returns 0/1 and postProcess can't map them back to bools.
 				const expr = isBooleanExpr(value) ? booleanCase(toKnexExpr(value)) : toKnexExpr(value)
-				selectObj[key] = query.client.raw(expr.text, expr.bindings)
+				selectObj[key] = knexRaw(query.client, expr.text, expr.bindings)
 			}
 			return query.select(selectObj)
 		}
 
 		// Scalar selector (orderBy-style or single projection): wrap bools.
 		const expr = isBooleanExpr(selector) ? booleanCase(toKnexExpr(selector)) : toKnexExpr(selector)
-		return query.select(query.client.raw(expr.text, expr.bindings))
+		return query.select(knexRaw(query.client, expr.text, expr.bindings))
 	}
 }
 
@@ -342,9 +388,127 @@ export function toKnexOrderBy(
 	}
 }
 
+/** One chained `orderBy/thenBy` entry awaiting Knex lowering. */
+export interface KnexOrdering {
+	selector: DbValue | DbObject<any>
+	direction: 'asc' | 'desc'
+}
+
+export function toKnexOrderChain(orders: KnexOrdering[]): (query: any) => any {
+	return (query) => {
+		// A previous orderBy on the cloned builder may already exist; the
+		// chain is the full truth, so reset Knex's order state first.
+		if (typeof query.clear === 'function') {
+			query = query.clear('order')
+		}
+		for (const { selector, direction } of orders) {
+			query = toKnexOrderBy(selector, direction)(query)
+		}
+		return query
+	}
+}
+
+/** Aliased inner table for the next join (`__j0`, `__j1`, …). */
+export function nextJoinAlias(joinCount: number): string {
+	return `__j${joinCount}`
+}
+
+export interface KnexJoinSpec {
+	/** Inner table name (aliased to `innerAlias` in the JOIN). */
+	innerTable: string
+	innerAlias: string
+	outerAlias: string
+	outerKey: DbValue
+	innerKey: DbValue
+	result: DbObject<any>
+	mode: 'inner' | 'left'
+}
+
+function isBooleanDbValue(value: DbValue | DbObject<any>): boolean {
+	return !(value instanceof DbObject) && (value as DbValue).type.kind === 'boolean'
+}
+
+/**
+ * `join(innerTable, outerKey, innerKey, result, mode)` for Knex.
+ * The inner table is joined under a fresh alias and the result selector
+ * projects scoped (`__outer.`/`__inner.`) columns. Re-selecting replaces
+ * Knex's default `*` so the joined rows have exactly the result shape.
+ */
+export function toKnexJoin(spec: KnexJoinSpec): (query: any) => any {
+	return (query) => {
+		const scope: KnexScope = { outerAlias: spec.outerAlias, innerAlias: spec.innerAlias }
+		const outerKey = toKnexExpr(spec.outerKey, false, scope)
+		const innerKey = toKnexExpr(spec.innerKey, false, scope)
+		// `joinRaw` (not `.join()`) so both tables can be aliased without
+		// Knex quoting quirks; keys compile to `alias`.`col` pairs.
+		const joinKeyword = spec.mode === 'left' ? 'left join' : 'inner join'
+		let next = query.joinRaw(`${joinKeyword} ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
+			spec.innerTable,
+			spec.innerAlias,
+			...outerKey.bindings,
+			...innerKey.bindings,
+		])
+		// Project the join result: scoped columns compile to
+		// `alias`.`col`, then alias to the requested output name.
+		const parts: string[] = []
+		const selectBindings: unknown[] = []
+		for (const [alias, value] of Object.entries(spec.result.properties)) {
+			const compiled =
+				value instanceof DbObject
+					? toKnexJoinObject(value, scope)
+					: isBooleanDbValue(value)
+						? booleanCase(toKnexExpr(value, false, scope))
+						: toKnexExpr(value, false, scope)
+			parts.push(`${compiled.text} as ??`)
+			selectBindings.push(...compiled.bindings, alias)
+		}
+		if (parts.length > 0) {
+			next = next.select(knexRaw(next.client, parts.join(', '), selectBindings))
+		}
+		return next
+	}
+}
+
+/** Nested object inside a join projection (`{ address: { city: o.city } }`). */
+function toKnexJoinObject(obj: DbObject<any>, scope: KnexScope): SqlExpr {
+	const parts: string[] = []
+	const bindings: (string | number | boolean | null)[] = []
+	for (const value of Object.values(obj.properties)) {
+		const compiled =
+			value instanceof DbObject
+				? toKnexJoinObject(value, scope)
+				: isBooleanDbValue(value)
+					? booleanCase(toKnexExpr(value, false, scope))
+					: toKnexExpr(value, false, scope)
+		parts.push(compiled.text)
+		bindings.push(...compiled.bindings)
+	}
+	// Nested objects have no SQL row shape; only their leaves matter here.
+	// (Top-level aliases are applied by the caller.)
+	return { text: parts.join(', '), bindings }
+}
+
 export interface KnexQueryState<Input> {
 	query: Knex.QueryBuilder
 	tableName: string
+	orders: KnexOrdering[]
+	skipCount: number
+	takeCount: number | null
+	distinctFlag: boolean
+	joinCount: number
+}
+
+/** Fresh state for a `from(table)` root (no paging/ordering/distinct/joins yet). */
+export function initialKnexState<Input>(knex: Knex, tableName: string): KnexQueryState<Input> {
+	return {
+		query: knex(tableName),
+		tableName,
+		orders: [],
+		skipCount: 0,
+		takeCount: null,
+		distinctFlag: false,
+		joinCount: 0,
+	}
 }
 /* TODO: engines
 ✅ Databases that do support something equivalent
@@ -356,69 +520,180 @@ MariaDB	JSON_ARRAYAGG()	10.2.7 (2017)	Compatible with MySQL syntax.
 SQL Server	FOR JSON PATH	2016	Different syntax but full JSON generation.
 SQLite	json_group_array()	3.38.0 (Feb 2022)	Very recent addition! Not in many Linux distros yet.
 */
-export function toKnexGroupBy<Input, Key extends LxValue, Result extends LxObject>(
+export function toKnexGroupBy<Input, Key, Result extends object>(
 	keySelector: DbValue,
 	resultSelector: DbObject<Result>
 ): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
 	return (query) => {
-		if (!(keySelector instanceof DbVariable)) {
-			throw new Error(
-				`Group by key must be a plain column (got ${keySelector.constructor.name}). ` +
-					`Expression keys like Math.floor(age / 10) are not supported yet — group by a column instead.`
-			)
-		}
-		const keyColumn = keySelector.name
+		// The key may be a column or an expression (`Math.floor(age/10)*10`);
+		// `groupByRaw` groups by the same compiled text we select. A bare
+		// `key` result echoes that expression; `key.<col>` is valid only when
+		// the key is that plain column.
+		const keyExpr = toKnexExpr(keySelector)
+		const keyColumn = keySelector instanceof DbVariable ? keySelector.name : null
 
 		const selects: string[] = []
 		const bindings: unknown[] = []
+		const pushGroupKey = (alias: string) => {
+			selects.push(`${keyExpr.text} as ??`)
+			bindings.push(...keyExpr.bindings, alias)
+		}
 		for (const [alias, value] of Object.entries(resultSelector.properties)) {
-			// Bare `key` in the result → the group column, aliased as requested.
+			// Bare `key` in the result → the group key expression, aliased.
 			if (value instanceof DbVariable && value.name === '__key') {
-				selects.push('?? as ??')
-				bindings.push(keyColumn, alias)
+				pushGroupKey(alias)
 				continue
 			}
-			// `key.<col>` — only valid when it IS the key column.
+			// `key.<col>` — valid only when the key is that plain column.
 			if (value instanceof DbVariable && value.name.startsWith('__key.')) {
 				const col = value.name.slice('__key.'.length)
 				if (col !== keyColumn) {
 					throw new Error(
-						`Unsupported group key reference '${col}': the key is column '${keyColumn}'.`
+						`Unsupported group key reference '${col}': the key is ${keyColumn === null ? 'an expression' : `column '${keyColumn}'`}.`
 					)
 				}
 				selects.push('?? as ??')
 				bindings.push(keyColumn, alias)
 				continue
 			}
-			// `items.count()` → COUNT(*); `items.sum/avg/min/max(sel)` → AGG(expr).
+			// `items.count/sum/avg/min/max(...)` (+ optional `where` filters).
 			if (value instanceof DbOperator) {
-				const op = value.operator
-				if (op === '__count') {
-					selects.push('COUNT(*) as ??')
-					bindings.push(alias)
-					continue
-				}
-				if (op === '__sum' || op === '__avg' || op === '__min' || op === '__max') {
-					const sqlAgg: Record<string, string> = { __sum: 'SUM', __avg: 'AVG', __min: 'MIN', __max: 'MAX' }
-					const inner = toKnexExpr(value.operands[0] as DbValue)
-					selects.push(`${sqlAgg[op]}(${inner.text}) as ??`)
-					bindings.push(...inner.bindings, alias)
+				const lowered = lowerGroupAggregate(value, alias)
+				if (lowered) {
+					selects.push(lowered.text)
+					bindings.push(...lowered.bindings)
 					continue
 				}
 			}
-			// Non-aggregate projections must reference the key.
-			if (value instanceof DbVariable && value.name === keyColumn) {
+			// Non-aggregate projections must reference the key column.
+			if (value instanceof DbVariable && value.name === keyColumn && keyColumn !== null) {
 				selects.push('?? as ??')
 				bindings.push(keyColumn, alias)
 				continue
 			}
+			// Key-derived expressions (e.g. `${key}-${key+9}`): substitute the
+			// key expression text for each `__key` ref.
+			if (value instanceof DbOperator || value instanceof DbAtom) {
+				const rebuilt = substituteGroupKey(value, keyExpr)
+				if (rebuilt) {
+					selects.push(`${rebuilt.text} as ??`)
+					bindings.push(...rebuilt.bindings, alias)
+					continue
+				}
+			}
 			throw new Error(
-				`Unsupported groupBy projection '${alias}': only the key column and items.count/sum/avg/min/max are supported.`
+				`Unsupported groupBy projection '${alias}': only the key, key-derived expressions, and items.count/sum/avg/min/max are supported.`
 			)
 		}
 
 		// Knex `.select(raw)` replaces prior selects but keeps where/order
-		// clauses; `.groupBy` on the key column groups correctly.
-		return query.groupBy(keyColumn).select(query.client.raw(selects.join(', '), bindings))
+		// clauses; group by the same key text we select.
+		const grouped =
+			keyColumn !== null
+				? query.groupBy(keyColumn)
+				: query.groupByRaw(keyExpr.text, keyExpr.bindings as string[])
+		return grouped.select(knexRaw(query.client, selects.join(', '), bindings))
+	}
+}
+
+/** Lower one group-aggregate sentinel (`__count/sum/avg/min/max`) to SQL. */
+function lowerGroupAggregate(value: DbOperator<string>, alias: string): SqlExpr | null {
+	const op = value.operator
+	const sqlAgg: Record<string, string> = {
+		__count: 'COUNT',
+		__sum: 'SUM',
+		__avg: 'AVG',
+		__min: 'MIN',
+		__max: 'MAX',
+	}
+	if (!(op in sqlAgg)) {
+		return null
+	}
+	const fn = sqlAgg[op]
+	const filters = (value as unknown as { aggFilters?: DbValue[] }).aggFilters
+	const filterExprs = (filters ?? []).map((f) => toKnexExpr(f, true))
+	if (op === '__count' && value.operands.length === 0) {
+		const arg = filterExprs.length > 0 ? combineFilterConds(filterExprs) : null
+		const text = arg ? `COUNT(CASE WHEN ${arg.text} THEN 1 END)` : 'COUNT(*)'
+		return { text: `${text} as ??`, bindings: [...(arg?.bindings ?? []), alias] }
+	}
+	if (value.operands.length !== 1) {
+		throw new Error(`Group aggregate '${op}' requires exactly one selector argument`)
+	}
+	const inner = toKnexExpr(value.operands[0] as DbValue)
+	const arg = filterExprs.length > 0 ? combineFilterConds(filterExprs) : null
+	const target = arg ? `CASE WHEN ${arg.text} THEN ${inner.text} END` : inner.text
+	return {
+		text: `${fn}(${target}) as ??`,
+		bindings: [...(arg?.bindings ?? []), ...inner.bindings, alias],
+	}
+}
+
+/** `AND` several compiled filter conditions into one condition. */
+function combineFilterConds(exprs: SqlExpr[]): SqlExpr {
+	if (exprs.length === 1) {
+		return exprs[0]
+	}
+	return paren(combine(exprs, ' AND '))
+}
+
+/**
+ * Substitute the compiled group-key expression for every `__key` reference
+ * inside a result expression (e.g. `` `${key}-${key+9}` `` → concat of the
+ * key expr and literals). Returns null when the value doesn't reference the
+ * key at all.
+ */
+function substituteGroupKey(value: DbValue | DbObject<any>, keyExpr: SqlExpr): SqlExpr | null {
+	if (value instanceof DbVariable) {
+		return value.name === '__key' ? keyExpr : null
+	}
+	if (value instanceof DbAtom) {
+		return { text: '?', bindings: [value.value] }
+	}
+	if (value instanceof DbObject) {
+		return null
+	}
+	if (value instanceof DbOperator) {
+		let touched = false
+		const parts = value.operands.map((operand) => {
+			if (operand instanceof DbObject) {
+				throw new Error('DbObject cannot be compiled to a scalar SQL expression')
+			}
+			const sub = substituteGroupKey(operand as DbValue, keyExpr)
+			if (sub) {
+				touched = true
+				return sub
+			}
+			return toKnexExpr(operand as DbValue)
+		})
+		if (!touched) {
+			return null
+		}
+		return rebuildOperator(value.operator, parts)
+	}
+	return null
+}
+
+/** Rebuild one operator node from already-compiled operand SQL. */
+function rebuildOperator(op: string, parts: SqlExpr[]): SqlExpr {
+	const bindings = parts.flatMap((p) => p.bindings)
+	switch (op) {
+		case 'concat':
+			return { text: parts.map((p) => p.text).join(' || '), bindings }
+		case '+':
+		case '-':
+		case '*':
+		case '/':
+		case '%':
+			return { text: `(${parts[0].text} ${op} ${parts[1].text})`, bindings }
+		case '?:':
+			return {
+				text: `(CASE WHEN ${parts[0].text} THEN ${parts[1].text} ELSE ${parts[2].text} END)`,
+				bindings,
+			}
+		case '??':
+			return { text: `COALESCE(${parts[0].text}, ${parts[1].text})`, bindings }
+		default:
+			throw new Error(`Unsupported key-derived groupBy expression operator '${op}'`)
 	}
 }

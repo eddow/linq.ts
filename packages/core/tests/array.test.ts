@@ -8,6 +8,11 @@ interface User {
 	email: string
 }
 
+interface Dept {
+	name: string
+	budget: number
+}
+
 describe('ArrayQuerySource', () => {
 	const users: User[] = [
 		{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
@@ -94,6 +99,137 @@ describe('ArrayQuerySource', () => {
 				{ name: 'Bob', age: 30 },
 				{ name: 'David', age: 35 },
 			])
+		})
+	})
+
+	describe('Paging, distinct, multi-key ordering', () => {
+		const ordered: User[] = [
+			{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
+			{ id: 2, name: 'Bob', age: 25, email: 'bob@example.com' },
+			{ id: 3, name: 'Charlie', age: 30, email: 'charlie@example.com' },
+			{ id: 4, name: 'David', age: 30, email: 'david@example.com' },
+		]
+
+		it('pages over the ordered sequence', async () => {
+			const results = await from(ordered)
+				.orderBy((u) => u.age)
+				.skip(1)
+				.take(2)
+				.toArray()
+			expect(results.map((u) => u.name)).to.deep.equal(['Bob', 'Charlie'])
+		})
+
+		it('accumulates take() to the tighter bound', async () => {
+			const results = await from(ordered).take(3).take(2).toArray()
+			expect(results).to.have.length(2)
+		})
+
+		it('rejects negative skip/take', async () => {
+			expect(() => from(ordered).skip(-1)).to.throw(/skip\(n\) requires a non-negative integer/)
+			expect(() => from(ordered).take(-1)).to.throw(/take\(n\) requires a non-negative integer/)
+		})
+
+		it('deduplicates by value equality regardless of key order', async () => {
+			const results = await from([{ b: 1, a: 2 }, { a: 2, b: 1 }, { a: 2, b: 2 }])
+				.distinct()
+				.toArray()
+			expect(results).to.deep.equal([{ b: 1, a: 2 }, { a: 2, b: 2 }])
+		})
+
+		it('orders stably by successive keys', async () => {
+			const results = await from(ordered)
+				.orderBy((u) => u.age)
+				.thenBy((u) => u.name)
+				.toArray()
+			expect(results.map((u) => u.name)).to.deep.equal(['Alice', 'Bob', 'Charlie', 'David'])
+		})
+
+		it('resets the chain on a fresh orderBy', async () => {
+			const results = await from(ordered)
+				.orderBy((u) => u.age)
+				.thenBy((u) => u.name)
+				.orderBy((u) => u.id)
+				.orderByDescending((u) => u.id)
+				.toArray()
+			expect(results.map((u) => u.id)).to.deep.equal([4, 3, 2, 1])
+		})
+
+		it('thenByDescending sorts the second key descending', async () => {
+			const results = await from(ordered)
+				.orderBy((u) => u.age)
+				.thenByDescending((u) => u.name)
+				.toArray()
+			expect(results.map((u) => u.name)).to.deep.equal(['Bob', 'Alice', 'David', 'Charlie'])
+		})
+	})
+
+	describe('Joins', () => {
+		const users: User[] = [
+			{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
+			{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
+		]
+		const depts: Dept[] = [
+			{ name: 'alice@example.com', budget: 100 },
+			{ name: 'nobody@example.com', budget: 50 },
+		]
+
+		it('inner-joins matched pairs through the result selector', async () => {
+			const results = await from(users).join(
+				depts,
+				(u) => u.email,
+				(d) => d.name,
+				(u, d) => ({ user: u.name, budget: d!.budget })
+			).toArray()
+			expect(results).to.deep.equal([{ user: 'Alice', budget: 100 }])
+		})
+
+		it('left-join preserves unmatched outers with null inner', async () => {
+			const results = await from(users).join(
+				depts,
+				(u) => u.email,
+				(d) => d.name,
+				(u, d) => ({ user: u.name, budget: d?.budget ?? null }),
+				'left'
+			).toArray()
+			expect(results).to.deep.equal([
+				{ user: 'Alice', budget: 100 },
+				{ user: 'Bob', budget: null },
+			])
+		})
+
+		it('matches on structural keys and fans out multiple matches', async () => {
+			const results = await from([{ k: { a: 1 } }]).join(
+				[{ k: { a: 1 } }, { k: { a: 1 } }],
+				(o) => o.k,
+				(i) => i.k,
+				(o, i) => ({ ok: true, other: i !== null })
+			).toArray()
+			expect(results).to.have.length(2)
+		})
+
+		it('rejects joining a live async provider in memory', async () => {
+			const fake = { toArray: async () => [] } as any
+			expect(() => from(users).join(fake, (u) => u.id, (x: any) => x.id, (u) => ({ u }))).to.throw(
+				/not supported/
+			)
+		})
+	})
+
+	describe('Enhanced aggregations', () => {
+		const aggUsers: User[] = [
+			{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
+			{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },
+		]
+
+		it('counts with an optional predicate', async () => {
+			expect(await from(aggUsers).count()).to.equal(2)
+			expect(await from(aggUsers).count((u) => u.age > 26)).to.equal(1)
+		})
+
+		it('aggregates over the paginated window', async () => {
+			const q = from(aggUsers).orderBy((u) => u.age).skip(1)
+			expect(await q.sum((u) => u.age)).to.equal(30)
+			expect(await q.count()).to.equal(1)
 		})
 	})
 

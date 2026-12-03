@@ -1,0 +1,93 @@
+import { expect } from 'chai'
+import { from as fromArray } from '@linq.ts/core'
+import { type SalaryUser, clearQueries, executedQueries, provider } from './provider'
+import { arrayStaff, sortRows } from './parity-fixture'
+
+describe('query-language-parity: groupBy subqueries', () => {
+	beforeEach(() => {
+		clearQueries()
+	})
+
+	it('grouped aggregates with a where-filtered count match Array', async () => {
+		const remote = sortRows(
+			await provider
+				.from<SalaryUser>('staff')
+				.groupBy(
+					(u) => u.department,
+					(key, items) => ({
+						department: key,
+						headcount: items.count(),
+						seniors: items.count((i) => i.age >= 30),
+						payroll: items.sum((i) => i.salary),
+					})
+				)
+				.toArray()
+		)
+		const local = sortRows(
+			await fromArray(arrayStaff).groupBy(
+				(u) => u.department,
+				(key, items) => ({
+					department: key,
+					headcount: items.count(),
+					seniors: items.count((i: SalaryUser) => i.age >= 30),
+					payroll: items.sum((i: SalaryUser) => i.salary),
+				})
+			).toArray()
+		)
+		expect(remote).to.deep.equal(local)
+		expect(remote).to.deep.equal([
+			{ department: 'HR', headcount: 2, seniors: 1, payroll: 105000 },
+			{ department: 'IT', headcount: 2, seniors: 1, payroll: 125000 },
+		])
+		expect(executedQueries).to.have.length(1)
+		expect(executedQueries[0].sql).to.contain('COUNT(CASE WHEN')
+	})
+
+	it('groupBy where-filtered sum matches Array', async () => {
+		const remote = await provider
+			.from<SalaryUser>('staff')
+			.groupBy(
+				(u) => u.department,
+				(key, items) => ({
+					department: key,
+					seniorPay: items.where((i) => i.age >= 30).sum((i) => i.salary),
+				})
+			)
+			.toArray()
+		const local = await fromArray(arrayStaff).groupBy(
+			(u) => u.department,
+			(key, items) => ({
+				department: key,
+				seniorPay: items.where((i: SalaryUser) => i.age >= 30).sum((i: SalaryUser) => i.salary),
+			})
+		).toArray()
+		expect(sortRows(remote)).to.deep.equal(sortRows(local))
+	})
+
+	it('expression decade keys match Array buckets', async () => {
+		const remote = await provider
+			.from<SalaryUser>('staff')
+			.groupBy(
+				(u) => Math.floor(u.age / 10) * 10,
+				(key, items) => ({
+					decade: key,
+					headcount: items.count(),
+					payroll: items.sum((i) => i.salary),
+				})
+			)
+			.toArray()
+		const local = await fromArray(arrayStaff).groupBy(
+			(u) => Math.floor(u.age / 10) * 10,
+			(key, items) => ({
+				decade: key,
+				headcount: items.count(),
+				payroll: items.sum((i: SalaryUser) => i.salary),
+			})
+		).toArray()
+		expect(sortRows(remote)).to.deep.equal(sortRows(local))
+		expect(remote).to.deep.equal([
+			{ decade: 20, headcount: 2, payroll: 115000 },
+			{ decade: 30, headcount: 2, payroll: 115000 },
+		])
+	})
+})

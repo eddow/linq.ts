@@ -5,6 +5,15 @@ type BinaryOperator = string
 type UnaryOperator = '!' | '-' | '+'
 type TernaryOperator = '?:'
 
+export type AggFilter = { predicate: PredicateNode }
+export type AggIr = {
+	agg: '__count' | '__sum' | '__avg' | '__min' | '__max'
+	/** Selector lambda body (`count()` has none). */
+	arg?: PredicateNode
+	/** Chained `items.where(...).<agg>` filters, outermost first. */
+	filters?: AggFilter[]
+}
+
 type UnaryNode = { type: 'unary'; operator: UnaryOperator; argument: PredicateNode }
 type TernaryNode = {
 	type: 'ternary'
@@ -14,6 +23,8 @@ type TernaryNode = {
 	alternate: PredicateNode
 }
 type CallNode = { type: 'call'; name: string; args: PredicateNode[] }
+/** Grouped-items aggregation (`items.count()`, `items.where(..).sum(..)`). */
+type AggNode = { type: 'agg'; agg: AggIr }
 type ObjectNode = { type: 'object'; properties: { key: string; value: PredicateNode }[] }
 type TemplateNode = { type: 'template'; parts: (PredicateNode | { type: 'raw'; value: string })[] }
 type MemberNode = { type: 'member'; object: string | null; property: string }
@@ -22,6 +33,7 @@ type PredicateNode =
 	| UnaryNode
 	| TernaryNode
 	| CallNode
+	| AggNode
 	| ObjectNode
 	| TemplateNode
 	| MemberNode
@@ -49,6 +61,19 @@ export function toDbValue(node: PredicateNode, variableMap: Record<string, DbVal
 			const args = node.args.map((arg) => toDbValue(arg, variableMap))
 			return new DbOperator(node.name, ...args)
 		}
+		case 'agg': {
+			const parts: (DbValue | DbObject<any>)[] = node.agg.arg
+				? [toDbValue(node.agg.arg, variableMap)]
+				: []
+			const op = new DbOperator(node.agg.agg, ...parts)
+			// Filters travel on the sentinel so groupBy can lower them to
+			// `FILTER`/`CASE` without a second parse. `operands[-n]` markers
+			// reuse DbOperator's shape without touching its type logic.
+			if (node.agg.filters !== undefined) {
+				;(op as any).aggFilters = node.agg.filters.map((f) => toDbValue(f.predicate, variableMap))
+			}
+			return op
+		}
 		case 'template': {
 			const args = node.parts.map((part) =>
 				part.type === 'raw' ? new DbAtom(part.value) : toDbValue(part, variableMap)
@@ -65,9 +90,21 @@ export function toDbValue(node: PredicateNode, variableMap: Record<string, DbVal
 		case 'member': {
 			// `key` / `items` map to sentinels in parseGroupResult; preserve
 			// `key.<col>` as `__key.<col>` so groupBy can tell a key
-			// reference from a plain column of the same name.
+			// reference from a plain column of the same name. `__outer` /
+			// `__inner` are the join-result params (see parseJoinResult).
+			// A bare `key` parses as member(object=`__key`, property=`__key`)
+			// (the identifier maps to the sentinel first): normalize to `__key`.
+			if ((node as MemberNode).object === '__key' && (node as MemberNode).property === '__key') {
+				return new DbVariable('__key', variableMap)
+			}
 			if ((node as MemberNode).object === '__key') {
 				return new DbVariable(`__key.${node.property}`, variableMap)
+			}
+			if ((node as MemberNode).object === '__outer') {
+				return new DbVariable(`__outer.${node.property}`, variableMap)
+			}
+			if ((node as MemberNode).object === '__inner') {
+				return new DbVariable(`__inner.${node.property}`, variableMap)
 			}
 			return new DbVariable(node.property, variableMap)
 		}
@@ -96,10 +133,37 @@ const jsOperators: Record<string, undefined | string> = {
 	'!==': '!=',
 }
 
+export function parseLambdaBody(lambda: any, what: string): Expression {
+	const body = lambda.body
+	if (body.type === 'BlockStatement') {
+		const ret = body.body.find((s: any) => s.type === 'ReturnStatement')
+		if (!ret?.argument) {
+			throw new Error(`Unsupported call: '${what}' selector must return an expression`)
+		}
+		return ret.argument as Expression
+	}
+	return body as Expression
+}
+
+export function parseOneParamLambda(arg: any, what: string): { param: string; body: Expression } {
+	if (arg?.type !== 'ArrowFunctionExpression' && arg?.type !== 'FunctionExpression') {
+		throw new Error(`Unsupported call: '${what}' takes a single (item) => ... selector`)
+	}
+	if (arg.params.length !== 1 || arg.params[0].type !== 'Identifier') {
+		throw new Error(`Unsupported call: '${what}' selector must take one parameter`)
+	}
+	return { param: arg.params[0].name, body: parseLambdaBody(arg, what) }
+}
+
 export function parseExpression(
 	expr: Expression | PrivateIdentifier,
 	variableMap: Record<string, DbValue> = {}
 ): PredicateNode {
+	// `a?.b` parses as ChainExpression(OptionalMemberExpression) — unwrap
+	// to the inner member so optional chaining behaves like `.`.
+	if ((expr as any).type === 'ChainExpression') {
+		return parseExpression((expr as any).expression as Expression, variableMap)
+	}
 	if (expr.type === 'Identifier') {
 		const name = expr.name
 		if (name in variableMap) {
@@ -116,15 +180,19 @@ export function parseExpression(
 		return { type: 'literal', value: expr.value }
 	}
 
-	if (expr.type === 'MemberExpression') {
-		const property = (expr.property as Identifier | PrivateIdentifier).name
+	if (expr.type === 'MemberExpression' || (expr as unknown as { type: string }).type === 'OptionalMemberExpression') {
+		const anyExpr = expr as unknown as {
+			property: Identifier | PrivateIdentifier
+			object: Expression | PrivateIdentifier
+		}
+		const property = (anyExpr.property as Identifier | PrivateIdentifier).name
 		// Carry the object name so `key.<col>` (group key ref) stays
 		// distinguishable from a plain `<col>` column reference. The object
 		// is the lambda param for normal queries (`u.age` → object `u`),
 		// or the sentinel `__key` inside parseGroupResult.
 		const object =
-			expr.object.type === 'Identifier'
-				? (variableMap[expr.object.name] as DbVariable | undefined)?.name ?? expr.object.name
+			anyExpr.object.type === 'Identifier'
+				? (variableMap[anyExpr.object.name] as DbVariable | undefined)?.name ?? anyExpr.object.name
 				: null
 		return { type: 'member', object, property }
 	}
@@ -207,38 +275,82 @@ export function parseExpression(
 			const isItemsRef =
 				(applied.type === 'identifier' && applied.name === '__items') ||
 				(applied.type === 'member' && (applied as MemberNode).property === '__items')
-			if (property === 'count' && isItemsRef) {
-				if (expr.arguments.length !== 0) {
-					throw new Error(`Unsupported call: 'count' on a group takes no selector`)
+			// `items.where(p).count()` / `.sum(..)`: peel `where` links off the
+			// applied chain, outermost where first, then capture the terminal
+			// aggregate in the unified IR.
+			const filters: AggFilter[] = []
+			let itemsBase: PredicateNode = applied
+			while (itemsBase.type === 'call' && itemsBase.name === 'where') {
+				const [itemsArg, predArg] = itemsBase.args
+				if (itemsArg === undefined || predArg === undefined) {
+					break
 				}
-				return { type: 'call', name: '__count', args: [] }
+				filters.unshift({ predicate: predArg })
+				itemsBase = itemsArg
+			}
+			const isFilteredItemsRef =
+				filters.length > 0 &&
+				((itemsBase.type === 'identifier' && itemsBase.name === '__items') ||
+					(itemsBase.type === 'member' && (itemsBase as MemberNode).property === '__items'))
+			if (property === 'count' && (isItemsRef || isFilteredItemsRef)) {
+				// `items.count()` or `items.count(pred)` (filtered count);
+				// non-arrow args (e.g. a lambda-less overload) are rejected.
+				if (expr.arguments.length === 0) {
+					return {
+						type: 'agg',
+						agg: { agg: '__count', ...(filters.length > 0 ? { filters } : {}) },
+					}
+				}
+				if (expr.arguments.length === 1) {
+					const { body } = parseOneParamLambda(expr.arguments[0] as any, 'count')
+					const pred = parseExpression(body, variableMap)
+					return {
+						type: 'agg',
+						agg: { agg: '__count', filters: [...filters, { predicate: pred }] },
+					}
+				}
+				throw new Error(`Unsupported call: 'count' on a group takes no selector`)
 			}
 			if (
 				(property === 'sum' || property === 'avg' || property === 'min' || property === 'max') &&
-				isItemsRef
+				(isItemsRef || isFilteredItemsRef)
 			) {
-				if (expr.arguments.length !== 1 || expr.arguments[0].type !== 'ArrowFunctionExpression') {
+				if (expr.arguments.length !== 1) {
 					throw new Error(
 						`Unsupported call: '${property}' on a group takes a single (item) => ... selector`
 					)
 				}
-				const lambda = expr.arguments[0] as any
-				if (lambda.params.length !== 1 || lambda.params[0].type !== 'Identifier') {
-					throw new Error(`Unsupported call: '${property}' selector must take one parameter`)
-				}
-				const body = lambda.body.type === 'BlockStatement'
-					? (() => {
-							const ret = lambda.body.body.find((s: any) => s.type === 'ReturnStatement')
-							if (!ret?.argument) {
-								throw new Error(`Unsupported call: '${property}' selector must return an expression`)
-							}
-							return ret.argument as Expression
-						})()
-					: (lambda.body as Expression)
+				const { body } = parseOneParamLambda(expr.arguments[0] as any, property)
 				// `item.age` is a MemberExpression → plain column member node;
 				// the lambda param needs no mapping since the object is ignored.
 				const sel = parseExpression(body, variableMap)
-				return { type: 'call', name: `__${property}`, args: [sel] }
+				return {
+					type: 'agg',
+					agg: { agg: `__${property}` as AggIr['agg'], arg: sel, ...(filters.length > 0 ? { filters } : {}) },
+				}
+			}
+			// `items.where(pred)` alone (still a chainable): remember the
+			// filter as a `where` call node so a trailing `.<agg>` can peel it.
+			if (property === 'where' && isItemsRef) {
+				if (expr.arguments.length !== 1) {
+					throw new Error(`Unsupported call: 'where' on a group takes a single (item) => ... predicate`)
+				}
+				const { body } = parseOneParamLambda(expr.arguments[0] as any, 'where')
+				const pred = parseExpression(body, variableMap)
+				return { type: 'call', name: 'where', args: [applied, pred] }
+			}
+			// `Math.floor(x)` / `Math.abs(x)` — the only cross-provider math
+			// surface (Array delegates to Math at runtime anyway).
+			if (
+				callee.object.type === 'Identifier' &&
+				callee.object.name === 'Math' &&
+				['floor', 'ceil', 'round', 'abs'].includes(property)
+			) {
+				return {
+					type: 'call',
+					name: property,
+					args: expr.arguments.map((arg) => parseExpression(arg as Expression, variableMap)),
+				}
 			}
 			return {
 				type: 'call',

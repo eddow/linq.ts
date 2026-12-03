@@ -161,22 +161,22 @@ describe('groupBy aggregations and error paths', () => {
 		expect(executedQueries[0].sql).to.contain('AVG(')
 	})
 
-	it('rejects expression keys with an explicit message', async () => {
-		// Expression keys are rejected at runtime with an explicit message.
-		// (The throw happens eagerly when groupBy builds the query.)
-		let error: unknown
-		try {
-			await provider
-				.from<User>('users')
-				.groupBy(
-					(u) => Math.floor(u.age / 10),
-					(key, items) => ({ count: items.count() })
-				)
-				.toArray()
-		} catch (e) {
-			error = e
-		}
-		expect((error as Error)?.message).to.match(/plain column/)
+	it('supports expression keys via groupByRaw', async () => {
+		// Expression keys now lower to equivalent SQL (`query-language-parity`
+		// groupby-subqueries spec): `Math.floor(age/10)` groups by decade.
+		const results = await provider
+			.from<User>('users')
+			.groupBy(
+				(u) => Math.floor(u.age / 10),
+				(key, items) => ({ decade: key, count: items.count() })
+			)
+			.toArray()
+		expect(results).to.have.length(2)
+		expect(executedQueries).to.have.length(1)
+		expect(executedQueries[0].sql).to.contain('group by')
+		const byDecade = new Map(results.map((r: any) => [r.decade, r.count]))
+		expect(byDecade.get(2)).to.equal(2)
+		expect(byDecade.get(3)).to.equal(2)
 	})
 })
 

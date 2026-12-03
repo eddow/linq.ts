@@ -4,16 +4,14 @@ import {
 	DbObject,
 	DbVariable,
 	type DbValue,
-	type LxObject,
 	type LxValue,
 } from './lx-types'
 import { parseExpression, toDbValue } from './nodes'
 import type { SubQuerySource } from './query'
 
-export function parseObject<
-	Input extends { [K in keyof Input]: LxValue },
-	Output extends Record<string, LxValue>,
->(selector: (item: Input) => Output): DbObject<Output> {
+export function parseObject<Input extends object, Output extends object>(
+	selector: (item: Input) => Output
+): DbObject<Output> {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -46,9 +44,7 @@ export function parseObject<
 	return new DbObject<Output>(properties as AnalyzedObject<Output>)
 }
 
-export function parsePredicate<Input extends { [K in keyof Input]: LxValue }>(
-	predicate: (item: Input) => boolean
-): DbValue {
+export function parsePredicate<Input extends object>(predicate: (item: Input) => boolean): DbValue {
 	const source = predicate.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -79,9 +75,18 @@ export function parsePredicate<Input extends { [K in keyof Input]: LxValue }>(
 	return toDbValue(parseExpression(body), {})
 }
 
-export function parseValue<Input extends { [K in keyof Input]: LxValue }, Output extends LxValue>(
-	selector: (item: Input) => Output
-): DbValue {
+/**
+ * Scope a lambda parameter to a join side: `parseValue(u => u.dept, 'outer')`
+ * compiles `u.dept` to `__outer.dept` so the engine can qualify it with the
+ * outer table alias. Unscoped (default) behavior is unchanged.
+ */
+export type ParseScope = 'outer' | 'inner'
+
+function scopeSentinel(scope: ParseScope): DbVariable {
+	return new DbVariable(scope === 'outer' ? '__outer' : '__inner', {})
+}
+
+export function parseValue<Input extends object, Output>(selector: (item: Input) => Output, scope?: ParseScope): DbValue {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -97,26 +102,101 @@ export function parseValue<Input extends { [K in keyof Input]: LxValue }, Output
 		throw new Error('Expected a function or arrow function')
 	}
 
+	// Map the lambda parameter to the join-side sentinel so member
+	// expressions compile scope-qualified (`__outer.dept`).
+	const params = functionNode.params
+	const variableMap: Record<string, DbValue> =
+		scope !== undefined && params.length === 1 && params[0].type === 'Identifier'
+			? { [params[0].name]: scopeSentinel(scope) }
+			: {}
+
 	// Extract the actual expression from the function body
 	const body = functionNode.body
 	if (body.type === 'BlockStatement') {
 		// For block statements, get the first statement
 		const statement = body.body[0]
 		if (statement.type === 'ReturnStatement') {
-			return toDbValue(parseExpression(statement.argument as Expression), {})
+			return toDbValue(parseExpression(statement.argument as Expression, variableMap), {})
 		}
 		throw new Error('Expected a return statement in the function body')
 	}
 
 	// For arrow functions with implicit return, the body is already the expression
-	return toDbValue(parseExpression(body as Expression), {})
+	return toDbValue(parseExpression(body as Expression, variableMap), {})
 }
 
-export function parseGroupResult<
-	Input extends LxObject,
-	Key extends LxValue,
-	Result extends LxObject,
->(resultSelector: (key: Key, items: SubQuerySource<Input>) => Result): DbObject<Result> {
+export function parseJoinResult<Outer extends object, Inner extends object, Result extends object>(
+	result: (outer: Outer, inner: Inner | null) => Result
+): DbObject<Result> {
+	const source = result.toString()
+	const ast = parse(source, { ecmaVersion: 2020 })
+
+	// Find the function body, supporting both arrow and regular functions
+	let functionNode = ast.body[0] as any
+	while (functionNode.type === 'ExpressionStatement') {
+		functionNode = functionNode.expression
+	}
+	if (
+		functionNode.type !== 'FunctionDeclaration' &&
+		functionNode.type !== 'ArrowFunctionExpression'
+	) {
+		throw new Error('Expected a function or arrow function')
+	}
+
+	// Get the function parameters
+	const params = functionNode.params
+	if (params.length !== 2) {
+		throw new Error('Expected exactly two parameters: outer and inner')
+	}
+
+	const outerParam = params[0]
+	const innerParam = params[1]
+
+	if (outerParam.type !== 'Identifier' || innerParam.type !== 'Identifier') {
+		throw new Error('Parameters must be identifiers')
+	}
+
+	// `o` → `__outer.*`, `i` → `__inner.*` so the engine can qualify each
+	// column with its table alias (see engine.ts join compiler).
+	const joinVarMap: Record<string, DbValue> = {
+		[outerParam.name]: new DbVariable('__outer', {}),
+		[innerParam.name]: new DbVariable('__inner', {}),
+	}
+
+	// Extract the actual expression from the function body
+	const body = functionNode.body
+	const expr =
+		body.type === 'BlockStatement'
+			? (() => {
+					const ret = body.body.find((s: any) => s.type === 'ReturnStatement')
+					if (!ret?.argument) {
+						throw new Error('Expected a return statement in the function body')
+					}
+					return ret.argument
+				})()
+			: body
+	const properties: Record<string, DbValue> = {}
+
+	for (const prop of expr.properties) {
+		if (prop.type === 'Property') {
+			const key =
+				prop.key.type === 'Identifier' ? prop.key.name : String((prop.key as Literal).value)
+
+			// Parse the value expression, replacing references to outer/inner parameters
+			const valueExpr = prop.value as Expression
+			const parsedValue = toDbValue(parseExpression(valueExpr, joinVarMap), {})
+
+			properties[key] = parsedValue
+		}
+		// Skip spread elements and method definitions as they're not supported in our object literals
+	}
+
+	return new DbObject<Result>(properties as AnalyzedObject<Result>)
+}
+
+export function parseGroupResult<Input extends object, Key, Result extends object>(
+	resultSelector: (key: Key, items: SubQuerySource<Input>) => Result
+): DbObject<Result> {
 	const source = resultSelector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
