@@ -58,6 +58,10 @@ export abstract class BaseQuerySource<Input extends { [K in keyof Input]: LxValu
 {
 	protected constructor(protected source: any) {}
 
+	get knex(): any {
+		return this.source
+	}
+
 	abstract where(predicate: (item: Input) => boolean): QuerySource<Input>
 	abstract select<Output extends LxObject>(selector: (item: Input) => Output): QuerySource<Output>
 	abstract toArray(): Promise<Input[]>

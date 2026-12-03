@@ -1,6 +1,8 @@
-export function mapObject<T, R>(
-	obj: Record<PropertyKey, T>,
-	mapper: (value: T, key: PropertyKey) => R
-): Record<PropertyKey, R> {
-	return Object.fromEntries(Object.entries(obj).map(([key, value]) => [key, mapper(value, key)]))
+export function mapObject<K extends PropertyKey, T, R>(
+	obj: Record<K, T>,
+	mapper: (value: T, key: K) => R
+): Record<K, R> {
+	return Object.fromEntries(
+		(Object.entries(obj) as [K, T][]).map(([key, value]) => [key, mapper(value, key)])
+	) as Record<K, R>
 }

@@ -2,10 +2,10 @@ import {
 	DbObject,
 	DbOperator,
 	type DbValue,
-	GivenDbValue,
+	DbAtom,
 	type LxObject,
 	type LxValue,
-	VariableDbValue,
+	DbVariable,
 	isArithmeticOperator,
 	isBooleanStringOperator,
 	isComparisonOperator,
@@ -37,7 +37,7 @@ export async function postProcessKnexQuery<Output extends { [K in keyof Output]:
 		return convertedRow as Output
 	})
 }
-export function toKnexWhere(predicate: DbValue<boolean>): (query: any) => any {
+export function toKnexWhere(predicate: DbValue): (query: any) => any {
 	return (query) => {
 		if (predicate instanceof DbOperator) {
 			const op = predicate.operator
@@ -51,7 +51,7 @@ export function toKnexWhere(predicate: DbValue<boolean>): (query: any) => any {
 			if (op === '&&') {
 				return query.where((q: any) => {
 					for (const operator of operands) {
-						q.andWhere(toKnexWhere(operator as DbValue<boolean>)(q))
+						q.andWhere(toKnexWhere(operator as DbValue)(q))
 					}
 				})
 			}
@@ -59,7 +59,7 @@ export function toKnexWhere(predicate: DbValue<boolean>): (query: any) => any {
 			if (op === '||') {
 				return query.where((q: any) => {
 					for (const operator of operands) {
-						q.orWhere(toKnexWhere(operator as DbValue<boolean>)(q))
+						q.orWhere(toKnexWhere(operator as DbValue)(q))
 					}
 				})
 			}
@@ -70,7 +70,7 @@ export function toKnexWhere(predicate: DbValue<boolean>): (query: any) => any {
 					const [left, right] = operands
 
 					// Handle direct column comparisons
-					if (left instanceof VariableDbValue && right instanceof GivenDbValue) {
+					if (left instanceof DbVariable && right instanceof DbAtom) {
 						return query.where(left.name, op, right.value)
 					}
 
@@ -79,10 +79,10 @@ export function toKnexWhere(predicate: DbValue<boolean>): (query: any) => any {
 						const leftValue = left instanceof DbOperator ? toKnexWhere(left)(query) : left
 						const rightValue = right instanceof DbOperator ? toKnexWhere(right)(query) : right
 
-						if (left instanceof VariableDbValue) {
+						if (left instanceof DbVariable) {
 							return query.where(left.name, op, rightValue)
 						}
-						if (right instanceof VariableDbValue) {
+						if (right instanceof DbVariable) {
 							return query.where(right.name, op, leftValue)
 						}
 					}
@@ -93,7 +93,7 @@ export function toKnexWhere(predicate: DbValue<boolean>): (query: any) => any {
 			if (isArithmeticOperator(op)) {
 				if (operands.length === 2) {
 					const [left, right] = operands
-					if (left instanceof VariableDbValue && right instanceof GivenDbValue) {
+					if (left instanceof DbVariable && right instanceof DbAtom) {
 						return query.whereRaw(`?? ${op} ?`, [left.name, right.value])
 					}
 				}
@@ -104,7 +104,7 @@ export function toKnexWhere(predicate: DbValue<boolean>): (query: any) => any {
 				if (isBooleanStringOperator(op)) {
 					if (operands.length === 2) {
 						const [str, search] = operands
-						if (str instanceof VariableDbValue && search instanceof GivenDbValue) {
+						if (str instanceof DbVariable && search instanceof DbAtom) {
 							const pattern =
 								op === 'startsWith'
 									? `${search.value}%`
@@ -126,12 +126,12 @@ export function toKnexWhere(predicate: DbValue<boolean>): (query: any) => any {
 	}
 }
 
-export function toKnexSelect(selector: DbValue<any> | DbObject<any>): (query: any) => any {
+export function toKnexSelect(selector: DbValue | DbObject<any>): (query: any) => any {
 	return (query) => {
 		if (selector instanceof DbObject) {
 			const selectObj: Record<string, any> = {}
 			for (const [key, value] of Object.entries(selector.properties)) {
-				if (value instanceof VariableDbValue) {
+				if (value instanceof DbVariable) {
 					selectObj[key] = value.name
 				} else if (value instanceof DbOperator) {
 					const op = value.operator
@@ -139,14 +139,14 @@ export function toKnexSelect(selector: DbValue<any> | DbObject<any>): (query: an
 
 					if (isStringOperator(op)) {
 						if (op === 'toUpperCase' || op === 'toLowerCase') {
-							if (operands.length === 1 && operands[0] instanceof VariableDbValue) {
+							if (operands.length === 1 && operands[0] instanceof DbVariable) {
 								const sqlFunc = op === 'toUpperCase' ? 'UPPER' : 'LOWER'
 								selectObj[key] = query.client.raw(`${sqlFunc}(??)`, [operands[0].name])
 							}
 						} else if (isBooleanStringOperator(op)) {
 							if (operands.length === 2) {
 								const [str, search] = operands
-								if (str instanceof VariableDbValue && search instanceof GivenDbValue) {
+								if (str instanceof DbVariable && search instanceof DbAtom) {
 									const pattern =
 										op === 'startsWith'
 											? `${search.value}%`
@@ -165,14 +165,14 @@ export function toKnexSelect(selector: DbValue<any> | DbObject<any>): (query: an
 					} else if (isArithmeticOperator(op)) {
 						if (operands.length === 2) {
 							const [left, right] = operands
-							if (left instanceof VariableDbValue && right instanceof GivenDbValue) {
+							if (left instanceof DbVariable && right instanceof DbAtom) {
 								selectObj[key] = query.client.raw(`?? ${op} ?`, [left.name, right.value])
 							}
 						}
 					} else if (isComparisonOperator(op)) {
 						if (operands.length === 2) {
 							const [left, right] = operands
-							if (left instanceof VariableDbValue && right instanceof GivenDbValue) {
+							if (left instanceof DbVariable && right instanceof DbAtom) {
 								selectObj[key] = query.client.raw(`CASE WHEN ?? ${op} ? THEN ? ELSE ? END`, [
 									left.name,
 									right.value,
@@ -193,7 +193,7 @@ export function toKnexSelect(selector: DbValue<any> | DbObject<any>): (query: an
 
 			if (isStringOperator(op)) {
 				if (op === 'toUpperCase' || op === 'toLowerCase') {
-					if (operands.length === 1 && operands[0] instanceof VariableDbValue) {
+					if (operands.length === 1 && operands[0] instanceof DbVariable) {
 						const sqlFunc = op === 'toUpperCase' ? 'UPPER' : 'LOWER'
 						return query.select(query.client.raw(`${sqlFunc}(??)`, [operands[0].name]))
 					}
@@ -201,14 +201,14 @@ export function toKnexSelect(selector: DbValue<any> | DbObject<any>): (query: an
 			} else if (isArithmeticOperator(op)) {
 				if (operands.length === 2) {
 					const [left, right] = operands
-					if (left instanceof VariableDbValue && right instanceof GivenDbValue) {
+					if (left instanceof DbVariable && right instanceof DbAtom) {
 						return query.select(query.client.raw(`?? ${op} ?`, [left.name, right.value]))
 					}
 				}
 			} else if (isComparisonOperator(op)) {
 				if (operands.length === 2) {
 					const [left, right] = operands
-					if (left instanceof VariableDbValue && right instanceof GivenDbValue) {
+					if (left instanceof DbVariable && right instanceof DbAtom) {
 						return query.select(
 							query.client.raw(`CASE WHEN ?? ${op} ? THEN ? ELSE ? END`, [
 								left.name,
@@ -222,7 +222,7 @@ export function toKnexSelect(selector: DbValue<any> | DbObject<any>): (query: an
 			}
 		}
 
-		if (selector instanceof VariableDbValue) {
+		if (selector instanceof DbVariable) {
 			return query.select(selector.name)
 		}
 
@@ -231,13 +231,13 @@ export function toKnexSelect(selector: DbValue<any> | DbObject<any>): (query: an
 }
 
 export function toKnexOrderBy(
-	selector: DbValue<any> | DbObject<any>,
+	selector: DbValue | DbObject<any>,
 	direction: 'asc' | 'desc'
 ): (query: any) => any {
 	return (query) => {
 		if (selector instanceof DbObject) {
 			for (const [key, value] of Object.entries(selector.properties)) {
-				if (value instanceof VariableDbValue) {
+				if (value instanceof DbVariable) {
 					query = query.orderBy(value.name, direction)
 				} else if (value instanceof DbOperator) {
 					// Handle complex expressions in order by
@@ -246,7 +246,7 @@ export function toKnexOrderBy(
 
 					if (isStringOperator(op)) {
 						if (op === 'toUpperCase' || op === 'toLowerCase') {
-							if (operands.length === 1 && operands[0] instanceof VariableDbValue) {
+							if (operands.length === 1 && operands[0] instanceof DbVariable) {
 								const sqlFunc = op === 'toUpperCase' ? 'UPPER' : 'LOWER'
 								query = query.orderBy(
 									query.client.raw(`${sqlFunc}(??)`, [operands[0].name]),
@@ -257,7 +257,7 @@ export function toKnexOrderBy(
 					}
 				}
 			}
-		} else if (selector instanceof VariableDbValue) {
+		} else if (selector instanceof DbVariable) {
 			query = query.orderBy(selector.name, direction)
 		}
 
@@ -280,12 +280,12 @@ SQL Server	FOR JSON PATH	2016	Different syntax but full JSON generation.
 SQLite	json_group_array()	3.38.0 (Feb 2022)	Very recent addition! Not in many Linux distros yet.
 */
 export function toKnexGroupBy<Input, Key extends LxValue, Result extends LxObject>(
-	keySelector: DbValue<{ key: Key }>,
+	keySelector: DbValue,
 	resultSelector: DbObject<Result>
 ): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
 	const select = toKnexSelect(resultSelector)
 	return (query) => {
-		if (!(keySelector instanceof VariableDbValue)) {
+		if (!(keySelector instanceof DbVariable)) {
 			throw new Error('Group by key must be a column name')
 		}
 		const columnName = keySelector.name

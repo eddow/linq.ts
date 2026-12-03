@@ -30,13 +30,13 @@ export function parseObject<
 
 	// Extract the actual expression from the function body
 	const expr = functionNode.body
-	const properties: Record<string, DbValue<any>> = {}
+	const properties: Record<string, DbValue> = {}
 
 	for (const prop of expr.properties) {
 		if (prop.type === 'Property') {
 			const key =
 				prop.key.type === 'Identifier' ? prop.key.name : String((prop.key as Literal).value)
-			const value = toDbValue(parseExpression(prop.value as Expression))
+			const value = toDbValue(parseExpression(prop.value as Expression), {})
 			properties[key] = value
 		}
 		// Skip spread elements and method definitions as they're not supported in our object literals
@@ -47,7 +47,7 @@ export function parseObject<
 
 export function parsePredicate<Input extends { [K in keyof Input]: LxValue }>(
 	predicate: (item: Input) => boolean
-): DbValue<boolean> {
+): DbValue {
 	const source = predicate.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -69,18 +69,18 @@ export function parsePredicate<Input extends { [K in keyof Input]: LxValue }>(
 		// For block statements, get the first statement
 		const statement = body.body[0]
 		if (statement.type === 'ExpressionStatement') {
-			return toDbValue(parseExpression(statement.expression))
+			return toDbValue(parseExpression(statement.expression), {})
 		}
 		throw new Error('Expected an expression statement in the function body')
 	}
 
 	// For arrow functions with implicit return, the body is already the expression
-	return toDbValue(parseExpression(body))
+	return toDbValue(parseExpression(body), {})
 }
 
 export function parseValue<Input extends { [K in keyof Input]: LxValue }, Output extends LxValue>(
 	selector: (item: Input) => Output
-): DbValue<Output> {
+): DbValue {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -102,13 +102,13 @@ export function parseValue<Input extends { [K in keyof Input]: LxValue }, Output
 		// For block statements, get the first statement
 		const statement = body.body[0]
 		if (statement.type === 'ReturnStatement') {
-			return toDbValue(parseExpression(statement.argument as Expression))
+			return toDbValue(parseExpression(statement.argument as Expression), {})
 		}
 		throw new Error('Expected a return statement in the function body')
 	}
 
 	// For arrow functions with implicit return, the body is already the expression
-	return toDbValue(parseExpression(body as Expression))
+	return toDbValue(parseExpression(body as Expression), {})
 }
 
 export function parseGroupResult<
@@ -146,7 +146,7 @@ export function parseGroupResult<
 
 	// Extract the actual expression from the function body
 	const expr = functionNode.body
-	const properties: Record<string, DbValue<any>> = {}
+	const properties: Record<string, DbValue> = {}
 
 	for (const prop of expr.properties) {
 		if (prop.type === 'Property') {
@@ -158,10 +158,11 @@ export function parseGroupResult<
 			const parsedValue = toDbValue(
 				parseExpression(
 					valueExpr /*, {
-					[keyParam.name]: new VariableDbValue<any>('key'),
-					[itemsParam.name]: new VariableDbValue<any>('items'),
+					[keyParam.name]: new DbVariable('key', {}),
+					[itemsParam.name]: new DbVariable('items', {}),
 				}*/
-				)
+				),
+				{}
 			)
 
 			properties[key] = parsedValue

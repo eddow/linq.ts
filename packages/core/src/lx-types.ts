@@ -77,7 +77,12 @@ export class DbVariable extends DbValue {
 		variableMap: Record<string, DbValue>
 	) {
 		super()
-		this.type = variableMap[name].type
+		// TODO: wire a real type environment from the query source schema so
+		// column references carry their declared types. The parse entry points
+		// only see raw lambdas (no schema), so unknown names fall back to
+		// `null`: comparison/string operators ignore operand types, and
+		// `??`/`?:` correctly propagate the fallback operand's type.
+		this.type = variableMap[name]?.type ?? { kind: 'null' }
 	}
 }
 

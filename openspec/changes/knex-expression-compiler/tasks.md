@@ -15,3 +15,9 @@
 - [ ] 3.1 Fix `count/sum/avg/min/max` to compile selectors via `toKnexExpr` and verify no `[object Object]` in SQL plus sqlite agg tests pass
 - [ ] 3.2 Extend `parseGroupResult` to capture `items.count/sum/avg/min/max` calls and verify groupBy-agg sqlite tests match Array output
 - [ ] 3.3 Document unsupported keys/expressions with explicit errors and verify error-path tests assert messages
+
+## 4. Query accounting (test instrumentation)
+
+- [x] 4.1 Record every sqlite statement via Knex `query` event (`executedQueries` in `tests/provider.ts` with `clearQueries()` helper) and verify `queries.test.ts` asserts exhaustive list
+- [ ] 4.2 Assert 1:1 statement accounting for each new compiler test (where/select/agg/groupBy) and verify no hidden queries or N+1
+- [ ] 4.3 Assert no literal values in recorded SQL for parameterized paths and verify injection-safety test passes

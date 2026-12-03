@@ -35,7 +35,7 @@ export class KnexQuerySource<Input extends LxObject> extends BaseQuerySource<Inp
 		const parsedPredicate = parsePredicate(predicate)
 		const whereClause = toKnexWhere(parsedPredicate)
 
-		return new KnexQuerySource<Input>(this.source as Knex, this.state.tableName, {
+		return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, {
 			...this.state,
 			query: whereClause(this.state.query.clone()),
 		})
@@ -45,7 +45,7 @@ export class KnexQuerySource<Input extends LxObject> extends BaseQuerySource<Inp
 		const parsedSelector = parseObject(selector)
 		const selectClause = toKnexSelect(parsedSelector)
 
-		return new KnexQuerySource<Output>(this.source as Knex, this.state.tableName, {
+		return new KnexQuerySource<Output>(this.knex as Knex, this.state.tableName, {
 			...this.state,
 			query: selectClause(this.state.query.clone()),
 		})
@@ -58,7 +58,7 @@ export class KnexQuerySource<Input extends LxObject> extends BaseQuerySource<Inp
 		const parsedSelector = parseValue(selector)
 		const orderByClause = toKnexOrderBy(parsedSelector, direction)
 
-		return new KnexQuerySource<Input>(this.source as Knex, this.state.tableName, {
+		return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, {
 			...this.state,
 			query: orderByClause(this.state.query.clone()),
 		})
@@ -80,7 +80,7 @@ export class KnexQuerySource<Input extends LxObject> extends BaseQuerySource<Inp
 		const parsedKeySelector = parseValue(keySelector)
 		const parsedResultSelector = parseGroupResult<Input, Key, Result>(resultSelector)
 
-		return new KnexQuerySource<Result>(this.source as Knex, this.state.tableName, {
+		return new KnexQuerySource<Result>(this.knex as Knex, this.state.tableName, {
 			...this.state,
 			query: toKnexGroupBy(parsedKeySelector, parsedResultSelector)(this.state.query.clone()),
 		})
