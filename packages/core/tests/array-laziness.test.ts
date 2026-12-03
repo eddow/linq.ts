@@ -13,7 +13,11 @@ describe('array-laziness characterization', () => {
 	]
 
 	it('applies skip once when where follows (call-order single application)', async () => {
-		const results = await from(rows).orderBy((r) => r.age).skip(1).where((r) => r.age > 0).toArray()
+		const results = await from(rows)
+			.orderBy((r) => r.age)
+			.skip(1)
+			.where((r) => r.age > 0)
+			.toArray()
 		expect(results.map((r) => r.name)).to.deep.equal(['B', 'C', 'D'])
 	})
 
@@ -38,7 +42,6 @@ describe('array-laziness characterization', () => {
 		expect(results).to.have.length(1)
 		expect(calls).to.equal(1)
 	})
-
 
 	it('short-circuits first() to a single predicate call', async () => {
 		let calls = 0

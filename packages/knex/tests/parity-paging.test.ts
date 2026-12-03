@@ -1,7 +1,7 @@
-import { expect } from 'chai'
 import { from as fromArray } from '@linq.ts/core'
-import { type Department, type SalaryUser, type User, clearQueries, executedQueries, provider } from './provider'
-import { arrayDepartments, arrayStaff, arrayUsers, sortRows } from './parity-fixture'
+import { expect } from 'chai'
+import { arrayUsers, sortRows } from './parity-fixture'
+import { clearQueries, executedQueries, provider, type User } from './provider'
 
 describe('query-language-parity: paging and ordering', () => {
 	beforeEach(() => {
@@ -15,7 +15,11 @@ describe('query-language-parity: paging and ordering', () => {
 			.skip(1)
 			.take(2)
 			.toArray()
-		const local = await fromArray(arrayUsers).orderBy((u) => u.age).skip(1).take(2).toArray()
+		const local = await fromArray(arrayUsers)
+			.orderBy((u) => u.age)
+			.skip(1)
+			.take(2)
+			.toArray()
 		expect(remote).to.deep.equal(local)
 		expect(remote.map((r) => r.name)).to.deep.equal(['David', 'Bob'])
 		expect(executedQueries).to.have.length(1)
@@ -86,4 +90,3 @@ describe('query-language-parity: paging and ordering', () => {
 		expect(remoteSum).to.equal(localSum).and.to.equal(58)
 	})
 })
-

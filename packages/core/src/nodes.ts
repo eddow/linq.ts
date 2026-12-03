@@ -180,7 +180,10 @@ export function parseExpression(
 		return { type: 'literal', value: expr.value }
 	}
 
-	if (expr.type === 'MemberExpression' || (expr as unknown as { type: string }).type === 'OptionalMemberExpression') {
+	if (
+		expr.type === 'MemberExpression' ||
+		(expr as unknown as { type: string }).type === 'OptionalMemberExpression'
+	) {
 		const anyExpr = expr as unknown as {
 			property: Identifier | PrivateIdentifier
 			object: Expression | PrivateIdentifier
@@ -192,7 +195,8 @@ export function parseExpression(
 		// or the sentinel `__key` inside parseGroupResult.
 		const object =
 			anyExpr.object.type === 'Identifier'
-				? (variableMap[anyExpr.object.name] as DbVariable | undefined)?.name ?? anyExpr.object.name
+				? ((variableMap[anyExpr.object.name] as DbVariable | undefined)?.name ??
+					anyExpr.object.name)
 				: null
 		return { type: 'member', object, property }
 	}
@@ -240,10 +244,18 @@ export function parseExpression(
 		// Unary minus on a numeric literal folds to a negative literal, so
 		// `-1` parses as DbAtom(-1) rather than DbOperator('-', DbAtom(1)).
 		// Any other unary form (incl. `-x`) stays a DbOperator node.
-		if (operator === '-' && expr.argument.type === 'Literal' && typeof expr.argument.value === 'number') {
+		if (
+			operator === '-' &&
+			expr.argument.type === 'Literal' &&
+			typeof expr.argument.value === 'number'
+		) {
 			return { type: 'literal', value: -expr.argument.value }
 		}
-		if (operator === '+' && expr.argument.type === 'Literal' && typeof expr.argument.value === 'number') {
+		if (
+			operator === '+' &&
+			expr.argument.type === 'Literal' &&
+			typeof expr.argument.value === 'number'
+		) {
 			return { type: 'literal', value: expr.argument.value }
 		}
 		return {
@@ -326,14 +338,20 @@ export function parseExpression(
 				const sel = parseExpression(body, variableMap)
 				return {
 					type: 'agg',
-					agg: { agg: `__${property}` as AggIr['agg'], arg: sel, ...(filters.length > 0 ? { filters } : {}) },
+					agg: {
+						agg: `__${property}` as AggIr['agg'],
+						arg: sel,
+						...(filters.length > 0 ? { filters } : {}),
+					},
 				}
 			}
 			// `items.where(pred)` alone (still a chainable): remember the
 			// filter as a `where` call node so a trailing `.<agg>` can peel it.
 			if (property === 'where' && isItemsRef) {
 				if (expr.arguments.length !== 1) {
-					throw new Error(`Unsupported call: 'where' on a group takes a single (item) => ... predicate`)
+					throw new Error(
+						`Unsupported call: 'where' on a group takes a single (item) => ... predicate`
+					)
 				}
 				const { body } = parseOneParamLambda(expr.arguments[0] as any, 'where')
 				const pred = parseExpression(body, variableMap)

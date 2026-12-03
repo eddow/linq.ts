@@ -1,17 +1,9 @@
 import { type Expression, type Literal, parse } from 'acorn'
-import {
-	type AnalyzedObject,
-	DbObject,
-	DbVariable,
-	type DbValue,
-	type LxValue,
-} from './lx-types'
+import { type AnalyzedObject, DbObject, type DbValue, DbVariable } from './lx-types'
 import { parseExpression, parseLambdaBody, toDbValue } from './nodes'
 import type { SubQuerySource } from './query'
 
-export function parseObject<Input, Output>(
-	selector: (item: Input) => Output
-): DbObject<Output> {
+export function parseObject<Input, Output>(selector: (item: Input) => Output): DbObject<Output> {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -86,7 +78,10 @@ function scopeSentinel(scope: ParseScope): DbVariable {
 	return new DbVariable(scope === 'outer' ? '__outer' : '__inner', {})
 }
 
-export function parseValue<Input, Output>(selector: (item: Input) => Output, scope?: ParseScope): DbValue {
+export function parseValue<Input, Output>(
+	selector: (item: Input) => Output,
+	scope?: ParseScope
+): DbValue {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -235,7 +230,6 @@ export function parseGroupResult<Input, Key, Result>(
 		[itemsParam.name]: new DbVariable('__items', {}),
 	}
 
-
 	for (const prop of expr.properties) {
 		if (prop.type === 'Property') {
 			const key =
@@ -307,23 +301,36 @@ export function parseGroupJoinResult<Outer, Inner, Result>(
 
 /** Parse a scalar (non-object) selector: `u => u.age + 1` or `u => ({...})` leaves. */
 export function parseScalarLambda<Input, Output>(selector: (item: Input) => Output): DbValue {
-  const source = selector.toString()
-  const ast = parse(source, { ecmaVersion: 2020 })
-  let fn = ast.body[0] as any
-  while (fn.type === 'ExpressionStatement') fn = fn.expression
-  if (fn.type !== 'FunctionDeclaration' && fn.type !== 'ArrowFunctionExpression') throw new Error('Expected a function or arrow function')
-  const params = fn.params
-  const variableMap: Record<string, DbValue> = {}
-  if (params.length === 1 && params[0].type === 'Identifier') variableMap[params[0].name] = new DbVariable(params[0].name, {})
-  const body = fn.body
-  const expr: Expression = body.type === 'BlockStatement'
-    ? (() => { const ret = body.body.find((s: any) => s.type === 'ReturnStatement'); if (!ret?.argument) throw new Error('Expected a return statement'); return ret.argument as Expression })()
-    : (body as Expression)
-  return toDbValue(parseExpression(expr, variableMap), {})
+	const source = selector.toString()
+	const ast = parse(source, { ecmaVersion: 2020 })
+	let fn = ast.body[0] as any
+	while (fn.type === 'ExpressionStatement') fn = fn.expression
+	if (fn.type !== 'FunctionDeclaration' && fn.type !== 'ArrowFunctionExpression')
+		throw new Error('Expected a function or arrow function')
+	const params = fn.params
+	const variableMap: Record<string, DbValue> = {}
+	if (params.length === 1 && params[0].type === 'Identifier')
+		variableMap[params[0].name] = new DbVariable(params[0].name, {})
+	const body = fn.body
+	const expr: Expression =
+		body.type === 'BlockStatement'
+			? (() => {
+					const ret = body.body.find((s: any) => s.type === 'ReturnStatement')
+					if (!ret?.argument) throw new Error('Expected a return statement')
+					return ret.argument as Expression
+				})()
+			: (body as Expression)
+	return toDbValue(parseExpression(expr, variableMap), {})
 }
 
 export function parseUpToTwoParams(arg: any, what: string): { params: string[]; body: Expression } {
-  if (arg?.type !== 'ArrowFunctionExpression' && arg?.type !== 'FunctionExpression') throw new Error(`Unsupported call: '${what}' takes a (item[, index]) => ... selector`)
-  if (arg.params.length < 1 || arg.params.length > 2 || !arg.params.every((x: any) => x.type === 'Identifier')) throw new Error(`Unsupported call: '${what}' selector must take one or two parameters`)
-  return { params: arg.params.map((x: any) => x.name as string), body: parseLambdaBody(arg, what) }
+	if (arg?.type !== 'ArrowFunctionExpression' && arg?.type !== 'FunctionExpression')
+		throw new Error(`Unsupported call: '${what}' takes a (item[, index]) => ... selector`)
+	if (
+		arg.params.length < 1 ||
+		arg.params.length > 2 ||
+		!arg.params.every((x: any) => x.type === 'Identifier')
+	)
+		throw new Error(`Unsupported call: '${what}' selector must take one or two parameters`)
+	return { params: arg.params.map((x: any) => x.name as string), body: parseLambdaBody(arg, what) }
 }

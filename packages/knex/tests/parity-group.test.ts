@@ -1,7 +1,7 @@
-import { expect } from 'chai'
 import { from as fromArray } from '@linq.ts/core'
-import { type SalaryUser, clearQueries, executedQueries, provider } from './provider'
+import { expect } from 'chai'
 import { arrayStaff, sortRows } from './parity-fixture'
+import { clearQueries, executedQueries, provider, type SalaryUser } from './provider'
 
 describe('query-language-parity: groupBy subqueries', () => {
 	beforeEach(() => {
@@ -24,15 +24,17 @@ describe('query-language-parity: groupBy subqueries', () => {
 				.toArray()
 		)
 		const local = sortRows(
-			await fromArray(arrayStaff).groupBy(
-				(u) => u.department,
-				(key, items) => ({
-					department: key,
-					headcount: items.count(),
-					seniors: items.count((i: SalaryUser) => i.age >= 30),
-					payroll: items.sum((i: SalaryUser) => i.salary),
-				})
-			).toArray()
+			await fromArray(arrayStaff)
+				.groupBy(
+					(u) => u.department,
+					(key, items) => ({
+						department: key,
+						headcount: items.count(),
+						seniors: items.count((i: SalaryUser) => i.age >= 30),
+						payroll: items.sum((i: SalaryUser) => i.salary),
+					})
+				)
+				.toArray()
 		)
 		expect(remote).to.deep.equal(local)
 		expect(remote).to.deep.equal([
@@ -54,13 +56,15 @@ describe('query-language-parity: groupBy subqueries', () => {
 				})
 			)
 			.toArray()
-		const local = await fromArray(arrayStaff).groupBy(
-			(u) => u.department,
-			(key, items) => ({
-				department: key,
-				seniorPay: items.where((i: SalaryUser) => i.age >= 30).sum((i: SalaryUser) => i.salary),
-			})
-		).toArray()
+		const local = await fromArray(arrayStaff)
+			.groupBy(
+				(u) => u.department,
+				(key, items) => ({
+					department: key,
+					seniorPay: items.where((i: SalaryUser) => i.age >= 30).sum((i: SalaryUser) => i.salary),
+				})
+			)
+			.toArray()
 		expect(sortRows(remote)).to.deep.equal(sortRows(local))
 	})
 
@@ -76,14 +80,16 @@ describe('query-language-parity: groupBy subqueries', () => {
 				})
 			)
 			.toArray()
-		const local = await fromArray(arrayStaff).groupBy(
-			(u) => Math.floor(u.age / 10) * 10,
-			(key, items) => ({
-				decade: key,
-				headcount: items.count(),
-				payroll: items.sum((i: SalaryUser) => i.salary),
-			})
-		).toArray()
+		const local = await fromArray(arrayStaff)
+			.groupBy(
+				(u) => Math.floor(u.age / 10) * 10,
+				(key, items) => ({
+					decade: key,
+					headcount: items.count(),
+					payroll: items.sum((i: SalaryUser) => i.salary),
+				})
+			)
+			.toArray()
 		expect(sortRows(remote)).to.deep.equal(sortRows(local))
 		expect(remote).to.deep.equal([
 			{ decade: 20, headcount: 2, payroll: 115000 },

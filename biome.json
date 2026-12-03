@@ -1,8 +1,14 @@
 {
-	"$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
+	"$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
 	"files": {
-		"include": ["**/*.ts", "**/*.js", ".vscode/*.json"],
-		"ignore": ["dist/**/*", "$types.d.ts", "node_modules/**/*"]
+		"includes": [
+			"**/*.ts",
+			"**/*.js",
+			"**/.vscode/**/*.json",
+			"!**/dist/**/*",
+			"!**/$types.d.ts",
+			"!**/node_modules/**/*"
+		]
 	},
 	"javascript": {
 		"formatter": {

@@ -130,10 +130,17 @@ describe('ArrayQuerySource', () => {
 		})
 
 		it('deduplicates by value equality regardless of key order', async () => {
-			const results = await from([{ b: 1, a: 2 }, { a: 2, b: 1 }, { a: 2, b: 2 }])
+			const results = await from([
+				{ b: 1, a: 2 },
+				{ a: 2, b: 1 },
+				{ a: 2, b: 2 },
+			])
 				.distinct()
 				.toArray()
-			expect(results).to.deep.equal([{ b: 1, a: 2 }, { a: 2, b: 2 }])
+			expect(results).to.deep.equal([
+				{ b: 1, a: 2 },
+				{ a: 2, b: 2 },
+			])
 		})
 
 		it('orders stably by successive keys', async () => {
@@ -174,23 +181,27 @@ describe('ArrayQuerySource', () => {
 		]
 
 		it('inner-joins matched pairs through the result selector', async () => {
-			const results = await from(users).join(
-				depts,
-				(u) => u.email,
-				(d) => d.name,
-				(u, d) => ({ user: u.name, budget: d!.budget })
-			).toArray()
+			const results = await from(users)
+				.join(
+					depts,
+					(u) => u.email,
+					(d) => d.name,
+					(u, d) => ({ user: u.name, budget: d!.budget })
+				)
+				.toArray()
 			expect(results).to.deep.equal([{ user: 'Alice', budget: 100 }])
 		})
 
 		it('left-join preserves unmatched outers with null inner', async () => {
-			const results = await from(users).join(
-				depts,
-				(u) => u.email,
-				(d) => d.name,
-				(u, d) => ({ user: u.name, budget: d?.budget ?? null }),
-				'left'
-			).toArray()
+			const results = await from(users)
+				.join(
+					depts,
+					(u) => u.email,
+					(d) => d.name,
+					(u, d) => ({ user: u.name, budget: d?.budget ?? null }),
+					'left'
+				)
+				.toArray()
 			expect(results).to.deep.equal([
 				{ user: 'Alice', budget: 100 },
 				{ user: 'Bob', budget: null },
@@ -198,20 +209,27 @@ describe('ArrayQuerySource', () => {
 		})
 
 		it('matches on structural keys and fans out multiple matches', async () => {
-			const results = await from([{ k: { a: 1 } }]).join(
-				[{ k: { a: 1 } }, { k: { a: 1 } }],
-				(o) => o.k,
-				(i) => i.k,
-				(o, i) => ({ ok: true, other: i !== null })
-			).toArray()
+			const results = await from([{ k: { a: 1 } }])
+				.join(
+					[{ k: { a: 1 } }, { k: { a: 1 } }],
+					(o) => o.k,
+					(i) => i.k,
+					(_o, i) => ({ ok: true, other: i !== null })
+				)
+				.toArray()
 			expect(results).to.have.length(2)
 		})
 
 		it('rejects joining a live async provider in memory', async () => {
 			const fake = { toArray: async () => [] } as any
-			expect(() => from(users).join(fake, (u) => u.id, (x: any) => x.id, (u) => ({ u }))).to.throw(
-				/not supported/
-			)
+			expect(() =>
+				from(users).join(
+					fake,
+					(u) => u.id,
+					(x: any) => x.id,
+					(u) => ({ u })
+				)
+			).to.throw(/not supported/)
 		})
 	})
 
@@ -227,7 +245,9 @@ describe('ArrayQuerySource', () => {
 		})
 
 		it('aggregates over the paginated window', async () => {
-			const q = from(aggUsers).orderBy((u) => u.age).skip(1)
+			const q = from(aggUsers)
+				.orderBy((u) => u.age)
+				.skip(1)
 			expect(await q.sum((u) => u.age)).to.equal(30)
 			expect(await q.count()).to.equal(1)
 		})
@@ -241,9 +261,19 @@ describe('ArrayQuerySource', () => {
 
 		it('should throw for empty query (firstOrDefault returns null)', async () => {
 			let err: unknown = null
-			try { await from(users).where((u) => u.age > 100).first() } catch (e) { err = e }
+			try {
+				await from(users)
+					.where((u) => u.age > 100)
+					.first()
+			} catch (e) {
+				err = e
+			}
 			expect((err as Error)?.message).to.match(/no elements/)
-			expect(await from(users).where((u) => u.age > 100).firstOrDefault()).to.be.null
+			expect(
+				await from(users)
+					.where((u) => u.age > 100)
+					.firstOrDefault()
+			).to.be.null
 		})
 
 		it('should return default value for empty query', async () => {

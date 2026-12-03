@@ -1,7 +1,14 @@
-import { expect } from 'chai'
 import { from as fromArray } from '@linq.ts/core'
-import { type Department, type SalaryUser, type User, clearQueries, executedQueries, provider } from './provider'
+import { expect } from 'chai'
 import { arrayDepartments, arrayStaff, arrayUsers, sortRows } from './parity-fixture'
+import {
+	clearQueries,
+	type Department,
+	executedQueries,
+	provider,
+	type SalaryUser,
+	type User,
+} from './provider'
 
 describe('query-language-parity: joins', () => {
 	beforeEach(() => {
@@ -18,12 +25,14 @@ describe('query-language-parity: joins', () => {
 				(u, d) => ({ user: u.name, deptId: d!.id })
 			)
 			.toArray()
-		const local = await fromArray(arrayUsers).join(
-			arrayDepartments,
-			(u) => u.department,
-			(d) => d.name,
-			(u, d) => ({ user: u.name, deptId: d!.id })
-		).toArray()
+		const local = await fromArray(arrayUsers)
+			.join(
+				arrayDepartments,
+				(u) => u.department,
+				(d) => d.name,
+				(u, d) => ({ user: u.name, deptId: d!.id })
+			)
+			.toArray()
 		expect(sortRows(remote)).to.deep.equal(sortRows(local))
 		expect(remote).to.have.length(4)
 		expect(executedQueries).to.have.length(1)
@@ -41,13 +50,15 @@ describe('query-language-parity: joins', () => {
 				'left'
 			)
 			.toArray()
-		const local = await fromArray(arrayStaff).join(
-			arrayStaff,
-			(u) => u.managerId,
-			(m) => m.id,
-			(u, m) => ({ user: u.name, manager: m?.name ?? null }),
-			'left'
-		).toArray()
+		const local = await fromArray(arrayStaff)
+			.join(
+				arrayStaff,
+				(u) => u.managerId,
+				(m) => m.id,
+				(u, m) => ({ user: u.name, manager: m?.name ?? null }),
+				'left'
+			)
+			.toArray()
 		expect(sortRows(remote)).to.deep.equal(sortRows(local))
 		expect(remote.find((r) => r.user === 'Alice')).to.deep.equal({ user: 'Alice', manager: null })
 	})

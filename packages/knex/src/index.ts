@@ -1,567 +1,1053 @@
 import {
-  BaseQuerySource,
-  DbObject,
-  DbOperator,
-  DbVariable,
-  InvalidOperationException,
-  type DbValue,
-  type JoinKind,
-  type LxValue,
-  type QueryProvider,
-  type QuerySource,
-  type SubQuerySource,
-  parseGroupResult,
-  parseGroupJoinResult,
-  parseJoinResult,
-  parseObject,
-  parsePredicate,
-  parseScalarLambda,
-  parseValue,
+	BaseQuerySource,
+	DbObject,
+	DbOperator,
+	type DbValue,
+	DbVariable,
+	InvalidOperationException,
+	type JoinKind,
+	type LxValue,
+	parseGroupJoinResult,
+	parseGroupResult,
+	parseJoinResult,
+	parseObject,
+	parsePredicate,
+	parseScalarLambda,
+	parseValue,
+	type QueryProvider,
+	type QuerySource,
+	type SubQuerySource,
 } from '@linq.ts/core/provide'
 import type { Knex } from 'knex'
 import {
-  type KnexOrdering,
-  type KnexQueryState,
-  initialKnexState,
-  nextJoinAlias,
-  postProcessKnexQuery,
-  toKnexExpr,
-  toKnexGroupBy,
-  toKnexGroupJoin,
-  toKnexJoin,
-  toKnexOrderChain,
-  toKnexSelect,
-  toKnexSelectScalar,
-  toKnexSetOp,
-  toKnexWhere,
+	initialKnexState,
+	type KnexOrdering,
+	type KnexQueryState,
+	nextJoinAlias,
+	postProcessKnexQuery,
+	toKnexExpr,
+	toKnexGroupBy,
+	toKnexGroupJoin,
+	toKnexJoin,
+	toKnexOrderChain,
+	toKnexSelect,
+	toKnexSelectScalar,
+	toKnexSetOp,
+	toKnexWhere,
 } from './engine'
-function unwrapScalar(rows: Record<string, unknown>[]): unknown[] { return rows.map((r) => (r as Record<string, unknown>).value) }
-function namedRows(rows: Record<string, unknown>[]): Record<string, unknown>[] { return rows.map((r) => ({ ...(r as object) })) }
-function reverseOrders(orders: KnexOrdering[]): KnexOrdering[] { return orders.map((o) => ({ ...o, direction: o.direction === 'asc' ? 'desc' : 'asc' })) }
+
+function unwrapScalar(rows: Record<string, unknown>[]): unknown[] {
+	return rows.map((r) => (r as Record<string, unknown>).value)
+}
+function reverseOrders(orders: KnexOrdering[]): KnexOrdering[] {
+	return orders.map((o) => ({ ...o, direction: o.direction === 'asc' ? 'desc' : 'asc' }))
+}
 
 /** Group-side column refs (`__items.*`) may appear inside `g.count/sum/...`. */
 function isInnerRef(v: DbValue | import('@linq.ts/core/provide').DbObject<unknown>): boolean {
-  if (v instanceof DbVariable) return true
-  if (v instanceof DbOperator) {
-    return (v.operands as (DbValue | import('@linq.ts/core/provide').DbObject<unknown>)[]).every((o) =>
-      o instanceof DbObject ? true : isInnerRef(o as DbValue)
-    )
-  }
-  return true
+	if (v instanceof DbVariable) return true
+	if (v instanceof DbOperator) {
+		return (v.operands as (DbValue | import('@linq.ts/core/provide').DbObject<unknown>)[]).every(
+			(o) => (o instanceof DbObject ? true : isInnerRef(o as DbValue))
+		)
+	}
+	return true
 }
 
 type OuterOf<T> = T
 
 /** Outer refs (`__outer.*` / plain columns) allowed in groupJoin projections. */
 function isOuterRef(v: DbValue | import('@linq.ts/core/provide').DbObject<unknown>): boolean {
-  if (v instanceof DbVariable) return v.name.startsWith('__outer.') || (!v.name.startsWith('__') && !v.name.startsWith('__items') && !v.name.startsWith('__key') && !v.name.startsWith('__inner'))
-  if (v instanceof DbObject) return Object.values(v.properties).every((p) => isOuterRef(p as DbValue))
-  if (v instanceof DbOperator) {
-    if (['__count', '__sum', '__avg', '__min', '__max', 'where'].includes(v.operator)) return false
-    return (v.operands as (DbValue | import('@linq.ts/core/provide').DbObject<unknown>)[]).every((o) =>
-      o instanceof DbObject ? isOuterRef(o) : isOuterRef(o as DbValue)
-    )
-  }
-  return true
+	if (v instanceof DbVariable)
+		return (
+			v.name.startsWith('__outer.') ||
+			(!v.name.startsWith('__') &&
+				!v.name.startsWith('__items') &&
+				!v.name.startsWith('__key') &&
+				!v.name.startsWith('__inner'))
+		)
+	if (v instanceof DbObject)
+		return Object.values(v.properties).every((p) => isOuterRef(p as DbValue))
+	if (v instanceof DbOperator) {
+		if (['__count', '__sum', '__avg', '__min', '__max', 'where'].includes(v.operator)) return false
+		return (v.operands as (DbValue | import('@linq.ts/core/provide').DbObject<unknown>)[]).every(
+			(o) => (o instanceof DbObject ? isOuterRef(o) : isOuterRef(o as DbValue))
+		)
+	}
+	return true
 }
 function stableKeyOf(v: unknown): string {
-  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'undefined'
-  if (Array.isArray(v)) return `[${v.map(stableKeyOf).join(',')}]`
-  const entries = Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${stableKeyOf(val)}`).join(',')}}`
+	if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'undefined'
+	if (Array.isArray(v)) return `[${v.map(stableKeyOf).join(',')}]`
+	const entries = Object.entries(v as Record<string, unknown>).sort(([a], [b]) =>
+		a < b ? -1 : a > b ? 1 : 0
+	)
+	return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${stableKeyOf(val)}`).join(',')}}`
 }
 export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
-  private state: KnexQueryState<Input>
-  constructor(knex: Knex, tableName: string, state?: KnexQueryState<Input>) { super(knex); this.state = state || initialKnexState<Input>(knex, tableName) }
-  private cloneWith(mutate: (query: Knex.QueryBuilder) => Knex.QueryBuilder, patch?: Partial<Omit<KnexQueryState<Input>, 'query' | 'tableName'>>): KnexQuerySource<Input> {
-    return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, { ...this.state, ...(patch ?? {}), query: mutate(this.state.query.clone()) })
-  }
-  private async materializeInputRows(): Promise<Input[]> { return postProcessKnexQuery(this.state.query.clone()) as Promise<Input[]> }
-  private scalarState(): Knex.QueryBuilder { return this.state.query.clone() }
-  where(predicate: (item: Input) => boolean): QuerySource<Input> { return this.cloneWith(toKnexWhere(parsePredicate(predicate))) }
-  whereIndexed(_p: (item: Input, index: number) => boolean): QuerySource<Input> { throw new Error('whereIndexed with an index is not supported on Knex: order explicitly then use skip/take, or materialize with toArray() first') }
-  select<Output>(selector: (item: Input) => Output): QuerySource<Output> {
-    try {
-      const parsed = parseObject(selector as (item: Input) => Record<string, unknown>)
-      return this.cloneWith(toKnexSelect(parsed)) as unknown as KnexQuerySource<Output>
-    } catch {
-      const scalar = parseScalarLambda(selector)
-      const next = this.cloneWith(toKnexSelectScalar(scalar)) as unknown as KnexQuerySource<Output>
-      next.state.scalarMode = true
-      return next
-    }
-  }
-  selectIndexed<Output>(_s: (item: Input, index: number) => Output): QuerySource<Output> { throw new Error('selectIndexed with an index is not supported on Knex: use ROW_NUMBER() explicitly via raw SQL, or materialize with toArray() first') }
-  async toArray(): Promise<Input[]> {
-    if ((this.state as unknown as { scalarMode?: boolean }).scalarMode) {
-      const rows = (await this.state.query) as unknown as Record<string, unknown>[]
-      return unwrapScalar(rows) as unknown as Input[]
-    }
-    return postProcessKnexQuery(this.state.query as unknown as Promise<object[]>) as Promise<Input[]>
-  }
-  private async probe(limit: number): Promise<Input[]> { return postProcessKnexQuery<Input>(this.state.query.clone().limit(limit)) }
-  async first(predicate?: (item: Input) => boolean): Promise<Input> {
-    const q = predicate ? this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input> : this
-    const rows = await q.probe(1)
-    if (rows.length === 0) throw new InvalidOperationException('Sequence contains no elements (first)')
-    return rows[0]
-  }
-  async single(predicate?: (item: Input) => boolean): Promise<Input> {
-    const q = predicate ? this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input> : this
-    const rows = await q.probe(2)
-    if (rows.length === 0) throw new InvalidOperationException('Sequence contains no elements (single)')
-    if (rows.length > 1) throw new InvalidOperationException('Sequence contains more than one element (single)')
-    return rows[0]
-  }
-  async last(predicate?: (item: Input) => boolean): Promise<Input> {
-    const q = predicate ? this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input> : this
-    if (q.state.orders.length === 0) { const rows = await q.materializeInputRows(); if (rows.length === 0) throw new InvalidOperationException('Sequence contains no elements (last)'); return rows[rows.length - 1] }
-    const ro = reverseOrders(q.state.orders)
-    const rows = await postProcessKnexQuery<Input>(toKnexOrderChain(ro)(q.state.query.clone()).limit(1))
-    if (rows.length === 0) throw new InvalidOperationException('Sequence contains no elements (last)')
-    return rows[0]
-  }
-  async elementAt(index: number): Promise<Input> {
-    if (!Number.isInteger(index) || index < 0) throw new Error(`elementAt(index) requires a non-negative integer, got ${index}`)
-    const rows = await postProcessKnexQuery<Input>(this.state.query.clone().offset(index).limit(1))
-    if (rows.length === 0) throw new InvalidOperationException(`Index ${index} is out of range (elementAt)`)
-    return rows[0]
-  }
-  async any(predicate?: (item: Input) => boolean): Promise<boolean> {
-    const base = predicate ? this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input> : this
-    const rows = await (base.state.query.clone().select((base.knex as Knex).raw('1 as v')).limit(1) as Promise<unknown[]>)
-    return rows.length > 0
-  }
-  async all(predicate: (item: Input) => boolean): Promise<boolean> {
-    const neg = await this.negated(predicate)
-    return neg.length === 0
-  }
-  private async negated(predicate: (item: Input) => boolean): Promise<Input[]> {
-    const expr = toKnexExpr(parsePredicate(predicate), true)
-    const q = this.state.query.clone()
-    q.whereNot((b: Knex.QueryBuilder) => { void b.whereRaw(expr.text, expr.bindings as string[]) })
-    return postProcessKnexQuery<Input>(q.limit(1))
-  }
-  async contains(value: Input): Promise<boolean> {
-    // One statement: run the sequence query itself, then compare client-side.
-    // Scalar sequences (`select(u => u.col)`) compare the unwrapped value;
-    // object rows compare by value equality (stableKey).
-    const { stableKey } = await import('@linq.ts/core/provide') as unknown as { stableKey: (v: unknown) => string }
-    if ((this.state as { scalarMode?: boolean }).scalarMode) {
-      const vals = (await this.toArray()) as unknown[]
-      const target = (value as unknown as { value?: unknown })?.value ?? value
-      return vals.some((v) => v === target || stableKey(v) === stableKey(target))
-    }
-    const full = await this.materializeInputRows()
-    return full.some((r) => stableKey(r) === stableKey(value))
-  }
-  async sequenceEqual(other: QuerySource<Input> | Input[]): Promise<boolean> {
-    // Two-probe strategy: COUNT first —
-    // a length mismatch returns false without fetching rows; otherwise
-    // pairwise-compare a single fetch.
-    const b = Array.isArray(other) ? other : await other.toArray()
-    const myCount = Number((await this.aggregateBase().count('* as count').first())?.count ?? 0)
-    if (myCount !== b.length) return false
-    const a = await this.materializeInputRows()
-    if (a.length !== b.length) return false
-    const { stableKey } = await import('@linq.ts/core/provide') as unknown as { stableKey: (v: unknown) => string }
-    return a.every((v, i) => stableKey(v) === stableKey(b[i]))
-  }
-  private toRows(other: QuerySource<Input> | Input[]): Promise<Input[]> { return Array.isArray(other) ? Promise.resolve(other) : other.toArray() }
-  private setOp(other: QuerySource<Input> | Input[], kind: 'union' | 'unionAll' | 'intersect' | 'except'): QuerySource<Input> {
-    const right = Array.isArray(other) ? other : null
-    void right
-    const inner = other as unknown as KnexQuerySource<Input>
-    if (!Array.isArray(other) && !(inner instanceof KnexQuerySource)) throw new Error('Knex set operations over in-memory rows are materialized client-side: pass a KnexQuerySource or use toArray() first')
-    if (Array.isArray(other)) throw new Error('Knex set operations over in-memory rows are not supported as a single statement: pass a KnexQuerySource over one table')
-    const combined = toKnexSetOp({ kind, left: this.state.query.clone(), right: inner.state.query.clone() })
-    return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, { ...this.state, query: combined })
-  }
-  concat(other: QuerySource<Input> | Input[]): QuerySource<Input> {
-    if (Array.isArray(other)) return this.clientConcat(other)
-    return this.setOp(other, 'unionAll')
-  }
-  union(other: QuerySource<Input> | Input[]): QuerySource<Input> {
-    if (Array.isArray(other)) return this.clientSet(other, 'union')
-    return this.setOp(other, 'union')
-  }
-  unionBy<Key>(other: QuerySource<Input> | Input[], keySelector: (item: Input) => Key): QuerySource<Input> {
-    if (Array.isArray(other)) return this.clientSetBy(other, keySelector, 'union')
-    // Keyed union in one statement: UNION ALL the two branches, then keep the
-    // first row per key with ROW_NUMBER() outside the union (so both branches
-    // keep identical column counts).
-    const kb = parseScalarLambda(keySelector as (item: Input) => Key)
-    if (!(kb instanceof DbVariable)) {
-      throw new Error(
-        'unionBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
-      )
-    }
-    if (!((other as unknown) instanceof KnexQuerySource)) {
-      throw new Error(
-        'Knex unionBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
-      )
-    }
-    const knex = this.knex as Knex
-    const unioned = toKnexSetOp({ kind: 'unionAll', left: this.state.query.clone(), right: (other as unknown as KnexQuerySource<Input>).state.query.clone() })
-    const keyExpr = toKnexExpr(kb)
-    const inner = knex.queryBuilder().select('*').select(knex.raw(`ROW_NUMBER() OVER (PARTITION BY ${keyExpr.text}) as __rn`, keyExpr.bindings as string[])).from(unioned.as('__u'))
-    const rebuilt = knex.queryBuilder().select('*').from(inner.as('__d')).where('__rn', 1)
-    return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: rebuilt })
-  }
-  intersect(other: QuerySource<Input> | Input[]): QuerySource<Input> {
-    if (Array.isArray(other)) return this.clientSet(other, 'intersect')
-    return this.setOp(other, 'intersect')
-  }
-  intersectBy<Key>(other: QuerySource<Input> | Input[], keySelector: (item: Input) => Key): QuerySource<Input> {
-    if (Array.isArray(other)) return this.clientSetBy(other, keySelector, 'intersect')
-    // Keys present on both sides (INTERSECT of projected keys), then keep
-    // outer rows whose key is in that set — single statement via WHERE IN.
-    const kb = parseScalarLambda(keySelector as (item: Input) => Key)
-    if (!(kb instanceof DbVariable)) {
-      throw new Error(
-        'intersectBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
-      )
-    }
-    const inner = other as unknown as KnexQuerySource<Input>
-    if (!(inner instanceof KnexQuerySource)) {
-      throw new Error(
-        'Knex intersectBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
-      )
-    }
-    const knex = this.knex as Knex
-    // Simplest single-column form: WHERE <key> IN (<inner keys subquery>).
-    const mine = this.state.query.clone()
-    const out = mine.whereIn(
-      (kb as DbVariable).name,
-      (other as unknown as KnexQuerySource<Input>).state.query.clone().clearSelect().select((kb as DbVariable).name)
-    )
-    return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: out })
-  }
-  except(other: QuerySource<Input> | Input[]): QuerySource<Input> {
-    if (Array.isArray(other)) return this.clientSet(other, 'except')
-    return this.setOp(other, 'except')
-  }
-  exceptBy<Key>(other: QuerySource<Input> | Input[], keySelector: (item: Input) => Key): QuerySource<Input> {
-    if (Array.isArray(other)) return this.clientSetBy(other, keySelector, 'except')
-    // Keep outer rows whose key is absent from the inner side — single
-    // statement via WHERE NOT IN. Plain-column keys only.
-    const kb = parseScalarLambda(keySelector as (item: Input) => Key)
-    if (!(kb instanceof DbVariable)) {
-      throw new Error(
-        'exceptBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
-      )
-    }
-    if (!((other as unknown) instanceof KnexQuerySource)) {
-      throw new Error(
-        'Knex exceptBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
-      )
-    }
-    const knex = this.knex as Knex
-    const mine = this.state.query.clone()
-    const out = mine.whereNotIn(
-      (kb as DbVariable).name,
-      (other as unknown as KnexQuerySource<Input>).state.query.clone().clearSelect().select((kb as DbVariable).name)
-    )
-    return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: out })
-  }
-  distinctBy<Key>(keySelector: (item: Input) => Key): QuerySource<Input> {
-    // First-wins parity with Array via a window function: ROW_NUMBER() OVER
-    // (PARTITION BY <key>) numbers rows per key, then the outer query keeps
-    // rn = 1. Single-column keys only; expression keys reject explicitly.
-    // (sqlite ≥3.25, pg, mssql support window functions; mysql 8+ too.)
-    const keyDb = parseScalarLambda(keySelector as (item: Input) => Key)
-    const keyExpr = toKnexExpr(keyDb)
-    const keyCol = keyDb instanceof DbVariable ? keyDb.name : null
-    if (keyCol === null) {
-      throw new Error(
-        'distinctBy() with a computed key expression is not supported on Knex: use groupBy() plus an aggregate, or materialize with toArray() first'
-      )
-    }
-    const knex = this.knex as Knex
-    const inner = this.state.query.clone().select(knex.raw(`*, ROW_NUMBER() OVER (PARTITION BY ${keyExpr.text}) as __rn`, keyExpr.bindings as string[]))
-    const outer = knex.queryBuilder().select('*').from(inner.as('__d')).where('__rn', 1).select(knex.raw('*'))
-    void outer
-    // Rebuild over the windowed subquery: one statement, first row per key.
-    const rebuilt = knex.queryBuilder().select('*').from(inner.as('__d')).where('__rn', 1)
-    return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: rebuilt })
-  }
-  private clientConcat(rows: Input[]): QuerySource<Input> { return this.fromRowsClient(async () => [...(await this.materializeInputRows()), ...rows]) }
-  private clientSet(rows: Input[], _op: string): QuerySource<Input> { return this.fromRowsClient(async () => this.applyClientSet(await this.materializeInputRows(), rows, _op)) }
-  private clientSetBy<Key>(other: QuerySource<Input> | Input[], keySelector: (item: Input) => Key, _op: string): QuerySource<Input> {
-    return this.fromRowsClient(async () => this.applyClientSetBy(await this.materializeInputRows(), await this.toRows(other), keySelector, _op))
-  }
-  private fromRowsClient(fn: () => Promise<Input[]>): QuerySource<Input> {
-    const knex = this.knex as Knex; const table = this.state.tableName
-    const src = new KnexClientRowsQuerySource<Input>(knex, table, fn, this.state.orders)
-    return src as unknown as QuerySource<Input>
-  }
-  private async clientRows(): Promise<Input[]> { return this.materializeInputRows() }
-  private async applyClientSet(a: Input[], b: Input[], op: string): Promise<Input[]> {
-    const { stableKey } = await import('@linq.ts/core/provide') as unknown as { stableKey: (v: unknown) => string }
-    if (op === 'union') {
-      const seen = new Set<string>(); const out: Input[] = []
-      for (const r of [...a, ...b]) { const k = stableKey(r); if (!seen.has(k)) { seen.add(k); out.push(r) } }
-      return out
-    }
-    if (op === 'intersect') {
-      const bs = new Set(b.map(stableKey)); const seen = new Set<string>(); const out: Input[] = []
-      for (const r of a) { const k = stableKey(r); if (bs.has(k) && !seen.has(k)) { seen.add(k); out.push(r) } }
-      return out
-    }
-    const bs = new Set(b.map(stableKey)); const seen = new Set<string>(); const out: Input[] = []
-    for (const r of a) { const k = stableKey(r); if (!bs.has(k) && !seen.has(k)) { seen.add(k); out.push(r) } }
-    return out
-  }
-  private async applyClientSetBy<Key>(_a: Input[], _b: Input[], _k: (item: Input) => Key, _op: string): Promise<Input[]> {
-    // Keyed variants dedup/filter by key but keep first-seen rows (C# IntersectBy/ExceptBy semantics).
-    const ka = _a.map((r) => stableKeyOf(_k(r))); const kb = new Set(_b.map((r) => stableKeyOf(_k(r))))
-    const seen = new Set<string>(); const out: Input[] = []
-    const keep = (i: number): boolean => (_op === 'union' ? !seen.has(ka[i]) : _op === 'intersect' ? kb.has(ka[i]) && !seen.has(ka[i]) : !kb.has(ka[i]) && !seen.has(ka[i]))
-    _a.forEach((r, i) => { if (keep(i)) { seen.add(ka[i]); out.push(r) } })
-    return out
-  }
-  reverse(): QuerySource<Input> {
-    if (this.state.orders.length === 0) throw new Error('reverse() without ordering is not supported on Knex: add orderBy() first or materialize with toArray()')
-    const ro = reverseOrders(this.state.orders)
-    return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, { ...this.state, orders: ro, query: toKnexOrderChain(ro)(this.state.query.clone().clear('order') as Knex.QueryBuilder) })
-  }
-  append(_i: Input): QuerySource<Input> { throw new Error('append() is not supported on Knex as a single statement: materialize with toArray() first') }
-  prepend(_i: Input): QuerySource<Input> { throw new Error('prepend() is not supported on Knex as a single statement: materialize with toArray() first') }
-  skipWhile(_p: (item: Input) => boolean): QuerySource<Input> { throw new Error('skipWhile() needs a predicate-dependent bound and has no single-SELECT form on Knex: materialize with toArray() first') }
-  takeWhile(_p: (item: Input) => boolean): QuerySource<Input> { throw new Error('takeWhile() needs a predicate-dependent bound and has no single-SELECT form on Knex: materialize with toArray() first') }
-  skipLast(_n: number): QuerySource<Input> { throw new Error('skipLast() is not supported on Knex as a single statement: materialize with toArray() first') }
-  takeLast(_n: number): QuerySource<Input> { throw new Error('takeLast() is not supported on Knex as a single statement: materialize with toArray() first') }
-  chunk(_s: number): QuerySource<Input[]> { throw new Error('chunk() is not supported on Knex as a single statement: materialize with toArray() first') }
-  zip<Other, Result>(_o: QuerySource<Other> | Other[], _s: (a: Input, b: Other) => Result): QuerySource<Result> { throw new Error('zip() is not supported on Knex as a single statement: materialize with toArray() first') }
-  selectMany<Output>(_s: (item: Input) => QuerySource<Output> | Output[] | Iterable<Output>): QuerySource<Output> { throw new Error('selectMany() over nested in-memory collections is not supported on Knex: use a table-valued inner via join, or materialize with toArray() first') }
-  groupJoin<Inner, Key, Result>(
-    inner: QuerySource<Inner> | Inner[] | string,
-    outerKey: (item: Input) => Key,
-    innerKey: (item: Inner) => Key,
-    result: (outer: Input, group: SubQuerySource<Inner>) => Result
-  ): QuerySource<Result> {
-    // Knex joins another *table*: the inner side must be a table name or a
-    // plain KnexQuerySource over one table (in-memory inners need rows).
-    let innerTable: string
-    if (typeof inner === 'string') innerTable = inner
-    else if (Array.isArray(inner)) {
-      throw new Error(
-        'Knex groupJoin of in-memory rows is not supported: pass a table name or a KnexQuerySource over one table'
-      )
-    } else if (inner instanceof KnexQuerySource) {
-      innerTable = (inner as KnexQuerySource<Inner>).tableName
-      const st = (inner as KnexQuerySource<Inner>).state
-      if (st.skipCount > 0 || st.takeCount !== null || st.distinctFlag || st.orders.length > 0 || st.joinCount > 0) {
-        throw new Error(
-          'Knex groupJoin of a filtered/ordered inner query is not supported yet: pass a plain table name or an unfiltered KnexQuerySource'
-        )
-      }
-    } else {
-      throw new Error(
-        'Knex groupJoin of an async QuerySource is not supported: pass a table name or a KnexQuerySource over one table'
-      )
-    }
-    const parsedOuterKey = parseValue(outerKey as (item: Input) => LxValue, 'outer')
-    const parsedInnerKey = parseValue(innerKey as unknown as (item: Input) => LxValue, 'inner')
-    const parsedResult = parseGroupJoinResult<OuterOf<Input>, Inner, Result>(result as never)
-    const innerAlias = nextJoinAlias(this.state.joinCount)
-    const groupScope = { outerAlias: this.state.tableName, innerAlias }
-    const keyExpr = toKnexExpr(parsedOuterKey, false, groupScope)
-    const keyColumn = parsedOuterKey instanceof DbVariable ? parsedOuterKey.name.replace(/^__outer\./, '') : null
-    const specScope = { outerAlias: this.state.tableName, innerAlias }
-    const outerSelects: { alias: string; expr: DbValue | DbObject<unknown> }[] = []
-    const aggregates: { alias: string; op: string; arg: import('@linq.ts/core/provide').DbValue | null; filters: import('@linq.ts/core/provide').DbValue[] }[] = []
-    for (const [alias, value] of Object.entries(parsedResult.properties)) {
-      if (value instanceof DbObject) {
-        throw new Error(
-          `Unsupported groupJoin projection '${alias}': nested objects are not supported; project flat outer columns and group aggregates.`
-        )
-      }
-      if (value instanceof DbVariable && (value.name === '__key' || value.name.startsWith('__key.'))) {
-        throw new Error(
-          `Unsupported groupJoin projection '${alias}': the group key rides on the join keys; project outer columns instead of the bare group key.`
-        )
-      }
-      if (value instanceof DbOperator && ['__count', '__sum', '__avg', '__min', '__max'].includes(value.operator)) {
-        const filters = (value as unknown as { aggFilters?: import('@linq.ts/core/provide').DbValue[] }).aggFilters ?? []
-        const arg = value.operands.length === 0 ? null : (value.operands[0] as import('@linq.ts/core/provide').DbValue)
-        if (arg !== null && !isInnerRef(arg)) {
-          throw new Error(
-            `Unsupported groupJoin aggregate '${alias}': aggregates must reference the group (g), not outer columns.`
-          )
-        }
-        aggregates.push({ alias, op: value.operator, arg, filters })
-        continue
-      }
-      // Anything else must be an outer-column expression (scoped `__outer.*`).
-      outerSelects.push({ alias, expr: value as DbValue })
-    }
-    void specScope
-    // Reject unsupported result shapes BEFORE emitting SQL: groupJoin rows
-    // only support flat outer-column projections + group aggregates.
-    const badOuter = outerSelects.find(({ expr }) => !isOuterRef(expr))
-    if (badOuter) {
-      throw new Error(
-        `Unsupported groupJoin projection '${badOuter.alias}': only outer columns (o.*) and group aggregates (g.count/sum/avg/min/max) are supported.`
-      )
-    }
-    const clause = toKnexGroupJoin({
-      outerAlias: this.state.tableName,
-      innerTable,
-      innerAlias,
-      outerKey: parsedOuterKey,
-      innerKey: parsedInnerKey,
-      keyColumn,
-      keyExpr,
-      outerSelects: outerSelects as never,
-      aggregates: aggregates as never,
-      mode: 'left',
-    })
-    const combined = this.cloneWith(clause, { joinCount: this.state.joinCount + 1 }) as unknown as KnexQuerySource<Result>
-    // Post-process renames `__gj_key` away: groupJoin rows carry only the
-    // projected shape. The key column itself is preserved when projected.
-    return combined
-  }
-  protected orderByInternal(selector: (item: Input) => any, direction: 'asc' | 'desc'): QuerySource<Input> {
-    const parsed = parseValue(selector); const orders: KnexOrdering[] = [{ selector: parsed, direction }]
-    return this.cloneWith(toKnexOrderChain(orders), { orders })
-  }
-  protected thenByInternal(selector: (item: Input) => any, direction: 'asc' | 'desc'): QuerySource<Input> {
-    const parsed = parseValue(selector); const orders: KnexOrdering[] = [...this.state.orders, { selector: parsed, direction }]
-    return this.cloneWith(toKnexOrderChain(orders), { orders })
-  }
-  skip(n: number): QuerySource<Input> {
-    if (!Number.isInteger(n) || n < 0) throw new Error(`skip(n) requires a non-negative integer, got ${n}`)
-    return this.cloneWith((q) => (this.state.takeCount === null ? q.offset(n).limit(-1) : q.offset(this.state.skipCount + n)), { skipCount: this.state.skipCount + n })
-  }
-  take(n: number): QuerySource<Input> {
-    if (!Number.isInteger(n) || n < 0) throw new Error(`take(n) requires a non-negative integer, got ${n}`)
-    const next = this.state.takeCount === null ? n : Math.min(this.state.takeCount, n)
-    return this.cloneWith((q) => q.limit(next), { takeCount: next })
-  }
-  distinct(): QuerySource<Input> { return this.cloneWith((q) => q.distinct(), { distinctFlag: true }) }
-  join<Inner, Key, Result>(inner: QuerySource<Inner> | Inner[] | string, outerKey: (item: Input) => Key, innerKey: (item: Inner) => Key, result: (outer: Input, inner: Inner | null) => Result, mode: JoinKind = 'inner'): QuerySource<Result> {
-    let innerTable: string
-    if (typeof inner === 'string') innerTable = inner
-    else if (Array.isArray(inner)) throw new Error('Knex join of in-memory rows is not supported: pass a table name or a KnexQuerySource over one table')
-    else if (inner instanceof KnexQuerySource) { innerTable = (inner as KnexQuerySource<Inner>).tableName; const st = (inner as KnexQuerySource<Inner>).state; if (st.skipCount > 0 || st.takeCount !== null || st.distinctFlag || st.orders.length > 0 || st.joinCount > 0) throw new Error('Knex join of a filtered/ordered inner query is not supported yet') }
-    else throw new Error('Knex join of an async QuerySource is not supported')
-    const innerAlias = nextJoinAlias(this.state.joinCount)
-    const clause = toKnexJoin({ innerTable: innerTable!, innerAlias, outerAlias: this.state.tableName, outerKey: parseValue(outerKey as (item: Input) => LxValue, 'outer'), innerKey: parseValue(innerKey as unknown as (item: Input) => LxValue, 'inner'), result: parseJoinResult(result), mode })
-    return this.cloneWith(clause, { joinCount: this.state.joinCount + 1 }) as unknown as KnexQuerySource<Result>
-  }
-  groupBy<Key extends LxValue, Result>(keySelector: (item: Input) => Key, resultSelector: (key: Key, items: SubQuerySource<Input>) => Result): QuerySource<Result> {
-    return this.cloneWith(toKnexGroupBy(parseValue(keySelector), parseGroupResult<Input, Key, Result>(resultSelector))) as unknown as KnexQuerySource<Result>
-  }
-  aggregateBy<Key, Acc>(_k: (item: Input) => Key, _s: Acc, _f: (acc: Acc, item: Input) => Acc): QuerySource<{ key: Key; value: Acc }> {
-    throw new Error('aggregateBy() with an arbitrary fold is not supported on Knex: use groupBy() plus sum/count/avg/min/max, or materialize with toArray() first')
-  }
-  async count(predicate?: (item: Input) => boolean): Promise<number> {
-    const base = this.aggregateBase()
-    if (predicate) { const e = toKnexExpr(parsePredicate(predicate), true); base.whereRaw(e.text, e.bindings as string[]) }
-    const r = await base.count('* as count').first()
-    return Number(r?.count ?? 0)
-  }
-  longCount(predicate?: (item: Input) => boolean): Promise<number> { return this.count(predicate) }
-  private aggregateBase(): Knex.QueryBuilder {
-    if (this.state.skipCount === 0 && this.state.takeCount === null) return this.state.query.clone().clearSelect()
-    return (this.knex as Knex).queryBuilder().select('*').from(this.state.query.clone().as('__agg'))
-  }
-  private async aggregateOne(fn: 'SUM' | 'AVG' | 'MIN' | 'MAX', selector?: (item: Input) => number): Promise<number> {
-    if (!selector) throw new Error(`parameterless ${fn.toLowerCase()}() over a table row is not supported on Knex: pass a selector (e.g. .sum((u) => u.age)), or materialize scalars with toArray() first`)
-    const inner = toKnexExpr(parseScalarLambda(selector as (item: Input) => number))
-    const base = this.aggregateBase()
-    const q = base.select(base.client.raw(`${fn}(${inner.text}) as value`, inner.bindings as string[]))
-    const r = await q.first()
-    return Number(r?.value ?? 0)
-  }
-  async sum(s?: (item: Input) => number): Promise<number> { return this.aggregateOne('SUM', s) }
-  async avg(s?: (item: Input) => number): Promise<number> { return this.aggregateOne('AVG', s) }
-  async min(s?: (item: Input) => number): Promise<number> { return this.aggregateOne('MIN', s) }
-  async max(s?: (item: Input) => number): Promise<number> { return this.aggregateOne('MAX', s) }
-  async minBy<Key>(keySelector: (item: Input) => Key): Promise<Input | null> {
-    const e = toKnexExpr(parseScalarLambda(keySelector as (item: Input) => Key))
-    const rows = await postProcessKnexQuery<Input>(this.state.query.clone().orderByRaw(`${e.text} asc`, e.bindings as string[]).limit(1))
-    return rows[0] ?? null
-  }
-  async maxBy<Key>(keySelector: (item: Input) => Key): Promise<Input | null> {
-    const e = toKnexExpr(parseScalarLambda(keySelector as (item: Input) => Key))
-    const rows = await postProcessKnexQuery<Input>(this.state.query.clone().orderByRaw(`${e.text} desc`, e.bindings as string[]).limit(1))
-    return rows[0] ?? null
-  }
-  async aggregate<Acc>(seed: Acc, func: (acc: Acc, item: Input) => Acc, resultSelector?: (acc: Acc) => any): Promise<any> {
-    const rows = await this.materializeInputRows()
-    let acc = seed
-    for (const r of rows) acc = func(acc, r)
-    return resultSelector ? resultSelector(acc) : acc
-  }
-  async defaultIfEmpty(defaultValue: Input): Promise<Input> {
-    try { return await this.first() } catch { return defaultValue }
-  }
-  get tableName(): string { return this.state.tableName }
+	private state: KnexQueryState<Input>
+	constructor(knex: Knex, tableName: string, state?: KnexQueryState<Input>) {
+		super(knex)
+		this.state = state || initialKnexState<Input>(knex, tableName)
+	}
+	private cloneWith(
+		mutate: (query: Knex.QueryBuilder) => Knex.QueryBuilder,
+		patch?: Partial<Omit<KnexQueryState<Input>, 'query' | 'tableName'>>
+	): KnexQuerySource<Input> {
+		return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, {
+			...this.state,
+			...(patch ?? {}),
+			query: mutate(this.state.query.clone()),
+		})
+	}
+	private async materializeInputRows(): Promise<Input[]> {
+		return postProcessKnexQuery(this.state.query.clone()) as Promise<Input[]>
+	}
+	where(predicate: (item: Input) => boolean): QuerySource<Input> {
+		return this.cloneWith(toKnexWhere(parsePredicate(predicate)))
+	}
+	whereIndexed(_p: (item: Input, index: number) => boolean): QuerySource<Input> {
+		throw new Error(
+			'whereIndexed with an index is not supported on Knex: order explicitly then use skip/take, or materialize with toArray() first'
+		)
+	}
+	select<Output>(selector: (item: Input) => Output): QuerySource<Output> {
+		try {
+			const parsed = parseObject(selector as (item: Input) => Record<string, unknown>)
+			return this.cloneWith(toKnexSelect(parsed)) as unknown as KnexQuerySource<Output>
+		} catch {
+			const scalar = parseScalarLambda(selector)
+			const next = this.cloneWith(toKnexSelectScalar(scalar)) as unknown as KnexQuerySource<Output>
+			next.state.scalarMode = true
+			return next
+		}
+	}
+	selectIndexed<Output>(_s: (item: Input, index: number) => Output): QuerySource<Output> {
+		throw new Error(
+			'selectIndexed with an index is not supported on Knex: use ROW_NUMBER() explicitly via raw SQL, or materialize with toArray() first'
+		)
+	}
+	async toArray(): Promise<Input[]> {
+		if ((this.state as unknown as { scalarMode?: boolean }).scalarMode) {
+			const rows = (await this.state.query) as unknown as Record<string, unknown>[]
+			return unwrapScalar(rows) as unknown as Input[]
+		}
+		return postProcessKnexQuery(this.state.query as unknown as Promise<object[]>) as Promise<
+			Input[]
+		>
+	}
+	private async probe(limit: number): Promise<Input[]> {
+		return postProcessKnexQuery<Input>(this.state.query.clone().limit(limit))
+	}
+	async first(predicate?: (item: Input) => boolean): Promise<Input> {
+		const q = predicate
+			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input>)
+			: this
+		const rows = await q.probe(1)
+		if (rows.length === 0)
+			throw new InvalidOperationException('Sequence contains no elements (first)')
+		return rows[0]
+	}
+	async single(predicate?: (item: Input) => boolean): Promise<Input> {
+		const q = predicate
+			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input>)
+			: this
+		const rows = await q.probe(2)
+		if (rows.length === 0)
+			throw new InvalidOperationException('Sequence contains no elements (single)')
+		if (rows.length > 1)
+			throw new InvalidOperationException('Sequence contains more than one element (single)')
+		return rows[0]
+	}
+	async last(predicate?: (item: Input) => boolean): Promise<Input> {
+		const q = predicate
+			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input>)
+			: this
+		if (q.state.orders.length === 0) {
+			const rows = await q.materializeInputRows()
+			if (rows.length === 0)
+				throw new InvalidOperationException('Sequence contains no elements (last)')
+			return rows[rows.length - 1]
+		}
+		const ro = reverseOrders(q.state.orders)
+		const rows = await postProcessKnexQuery<Input>(
+			toKnexOrderChain(ro)(q.state.query.clone()).limit(1)
+		)
+		if (rows.length === 0)
+			throw new InvalidOperationException('Sequence contains no elements (last)')
+		return rows[0]
+	}
+	async elementAt(index: number): Promise<Input> {
+		if (!Number.isInteger(index) || index < 0)
+			throw new Error(`elementAt(index) requires a non-negative integer, got ${index}`)
+		const rows = await postProcessKnexQuery<Input>(this.state.query.clone().offset(index).limit(1))
+		if (rows.length === 0)
+			throw new InvalidOperationException(`Index ${index} is out of range (elementAt)`)
+		return rows[0]
+	}
+	async any(predicate?: (item: Input) => boolean): Promise<boolean> {
+		const base = predicate
+			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input>)
+			: this
+		const rows = await (base.state.query
+			.clone()
+			.select((base.knex as Knex).raw('1 as v'))
+			.limit(1) as Promise<unknown[]>)
+		return rows.length > 0
+	}
+	async all(predicate: (item: Input) => boolean): Promise<boolean> {
+		const neg = await this.negated(predicate)
+		return neg.length === 0
+	}
+	private async negated(predicate: (item: Input) => boolean): Promise<Input[]> {
+		const expr = toKnexExpr(parsePredicate(predicate), true)
+		const q = this.state.query.clone()
+		q.whereNot((b: Knex.QueryBuilder) => {
+			void b.whereRaw(expr.text, expr.bindings as string[])
+		})
+		return postProcessKnexQuery<Input>(q.limit(1))
+	}
+	async contains(value: Input): Promise<boolean> {
+		// One statement: run the sequence query itself, then compare client-side.
+		// Scalar sequences (`select(u => u.col)`) compare the unwrapped value;
+		// object rows compare by value equality (stableKey).
+		const { stableKey } = (await import('@linq.ts/core/provide')) as unknown as {
+			stableKey: (v: unknown) => string
+		}
+		if ((this.state as { scalarMode?: boolean }).scalarMode) {
+			const vals = (await this.toArray()) as unknown[]
+			const target = (value as unknown as { value?: unknown })?.value ?? value
+			return vals.some((v) => v === target || stableKey(v) === stableKey(target))
+		}
+		const full = await this.materializeInputRows()
+		return full.some((r) => stableKey(r) === stableKey(value))
+	}
+	async sequenceEqual(other: QuerySource<Input> | Input[]): Promise<boolean> {
+		// Two-probe strategy: COUNT first —
+		// a length mismatch returns false without fetching rows; otherwise
+		// pairwise-compare a single fetch.
+		const b = Array.isArray(other) ? other : await other.toArray()
+		const myCount = Number((await this.aggregateBase().count('* as count').first())?.count ?? 0)
+		if (myCount !== b.length) return false
+		const a = await this.materializeInputRows()
+		if (a.length !== b.length) return false
+		const { stableKey } = (await import('@linq.ts/core/provide')) as unknown as {
+			stableKey: (v: unknown) => string
+		}
+		return a.every((v, i) => stableKey(v) === stableKey(b[i]))
+	}
+	private toRows(other: QuerySource<Input> | Input[]): Promise<Input[]> {
+		return Array.isArray(other) ? Promise.resolve(other) : other.toArray()
+	}
+	private setOp(
+		other: QuerySource<Input> | Input[],
+		kind: 'union' | 'unionAll' | 'intersect' | 'except'
+	): QuerySource<Input> {
+		const right = Array.isArray(other) ? other : null
+		void right
+		const inner = other as unknown as KnexQuerySource<Input>
+		if (!Array.isArray(other) && !(inner instanceof KnexQuerySource))
+			throw new Error(
+				'Knex set operations over in-memory rows are materialized client-side: pass a KnexQuerySource or use toArray() first'
+			)
+		if (Array.isArray(other))
+			throw new Error(
+				'Knex set operations over in-memory rows are not supported as a single statement: pass a KnexQuerySource over one table'
+			)
+		const combined = toKnexSetOp({
+			kind,
+			left: this.state.query.clone(),
+			right: inner.state.query.clone(),
+		})
+		return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, {
+			...this.state,
+			query: combined,
+		})
+	}
+	concat(other: QuerySource<Input> | Input[]): QuerySource<Input> {
+		if (Array.isArray(other)) return this.clientConcat(other)
+		return this.setOp(other, 'unionAll')
+	}
+	union(other: QuerySource<Input> | Input[]): QuerySource<Input> {
+		if (Array.isArray(other)) return this.clientSet(other, 'union')
+		return this.setOp(other, 'union')
+	}
+	unionBy<Key>(
+		other: QuerySource<Input> | Input[],
+		keySelector: (item: Input) => Key
+	): QuerySource<Input> {
+		if (Array.isArray(other)) return this.clientSetBy(other, keySelector, 'union')
+		// Keyed union in one statement: UNION ALL the two branches, then keep the
+		// first row per key with ROW_NUMBER() outside the union (so both branches
+		// keep identical column counts).
+		const kb = parseScalarLambda(keySelector as (item: Input) => Key)
+		if (!(kb instanceof DbVariable)) {
+			throw new Error(
+				'unionBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
+			)
+		}
+		if (!((other as unknown) instanceof KnexQuerySource)) {
+			throw new Error(
+				'Knex unionBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
+			)
+		}
+		const knex = this.knex as Knex
+		const unioned = toKnexSetOp({
+			kind: 'unionAll',
+			left: this.state.query.clone(),
+			right: (other as unknown as KnexQuerySource<Input>).state.query.clone(),
+		})
+		const keyExpr = toKnexExpr(kb)
+		const inner = knex
+			.queryBuilder()
+			.select('*')
+			.select(
+				knex.raw(
+					`ROW_NUMBER() OVER (PARTITION BY ${keyExpr.text}) as __rn`,
+					keyExpr.bindings as string[]
+				)
+			)
+			.from(unioned.as('__u'))
+		const rebuilt = knex.queryBuilder().select('*').from(inner.as('__d')).where('__rn', 1)
+		return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: rebuilt })
+	}
+	intersect(other: QuerySource<Input> | Input[]): QuerySource<Input> {
+		if (Array.isArray(other)) return this.clientSet(other, 'intersect')
+		return this.setOp(other, 'intersect')
+	}
+	intersectBy<Key>(
+		other: QuerySource<Input> | Input[],
+		keySelector: (item: Input) => Key
+	): QuerySource<Input> {
+		if (Array.isArray(other)) return this.clientSetBy(other, keySelector, 'intersect')
+		// Keys present on both sides (INTERSECT of projected keys), then keep
+		// outer rows whose key is in that set — single statement via WHERE IN.
+		const kb = parseScalarLambda(keySelector as (item: Input) => Key)
+		if (!(kb instanceof DbVariable)) {
+			throw new Error(
+				'intersectBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
+			)
+		}
+		const inner = other as unknown as KnexQuerySource<Input>
+		if (!(inner instanceof KnexQuerySource)) {
+			throw new Error(
+				'Knex intersectBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
+			)
+		}
+		const knex = this.knex as Knex
+		// Simplest single-column form: WHERE <key> IN (<inner keys subquery>).
+		const mine = this.state.query.clone()
+		const out = mine.whereIn(
+			(kb as DbVariable).name,
+			(other as unknown as KnexQuerySource<Input>).state.query
+				.clone()
+				.clearSelect()
+				.select((kb as DbVariable).name)
+		)
+		return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: out })
+	}
+	except(other: QuerySource<Input> | Input[]): QuerySource<Input> {
+		if (Array.isArray(other)) return this.clientSet(other, 'except')
+		return this.setOp(other, 'except')
+	}
+	exceptBy<Key>(
+		other: QuerySource<Input> | Input[],
+		keySelector: (item: Input) => Key
+	): QuerySource<Input> {
+		if (Array.isArray(other)) return this.clientSetBy(other, keySelector, 'except')
+		// Keep outer rows whose key is absent from the inner side — single
+		// statement via WHERE NOT IN. Plain-column keys only.
+		const kb = parseScalarLambda(keySelector as (item: Input) => Key)
+		if (!(kb instanceof DbVariable)) {
+			throw new Error(
+				'exceptBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
+			)
+		}
+		if (!((other as unknown) instanceof KnexQuerySource)) {
+			throw new Error(
+				'Knex exceptBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
+			)
+		}
+		const knex = this.knex as Knex
+		const mine = this.state.query.clone()
+		const out = mine.whereNotIn(
+			(kb as DbVariable).name,
+			(other as unknown as KnexQuerySource<Input>).state.query
+				.clone()
+				.clearSelect()
+				.select((kb as DbVariable).name)
+		)
+		return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: out })
+	}
+	distinctBy<Key>(keySelector: (item: Input) => Key): QuerySource<Input> {
+		// First-wins parity with Array via a window function: ROW_NUMBER() OVER
+		// (PARTITION BY <key>) numbers rows per key, then the outer query keeps
+		// rn = 1. Single-column keys only; expression keys reject explicitly.
+		// (sqlite ≥3.25, pg, mssql support window functions; mysql 8+ too.)
+		const keyDb = parseScalarLambda(keySelector as (item: Input) => Key)
+		const keyExpr = toKnexExpr(keyDb)
+		const keyCol = keyDb instanceof DbVariable ? keyDb.name : null
+		if (keyCol === null) {
+			throw new Error(
+				'distinctBy() with a computed key expression is not supported on Knex: use groupBy() plus an aggregate, or materialize with toArray() first'
+			)
+		}
+		const knex = this.knex as Knex
+		const inner = this.state.query
+			.clone()
+			.select(
+				knex.raw(
+					`*, ROW_NUMBER() OVER (PARTITION BY ${keyExpr.text}) as __rn`,
+					keyExpr.bindings as string[]
+				)
+			)
+		const outer = knex
+			.queryBuilder()
+			.select('*')
+			.from(inner.as('__d'))
+			.where('__rn', 1)
+			.select(knex.raw('*'))
+		void outer
+		// Rebuild over the windowed subquery: one statement, first row per key.
+		const rebuilt = knex.queryBuilder().select('*').from(inner.as('__d')).where('__rn', 1)
+		return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: rebuilt })
+	}
+	private clientConcat(rows: Input[]): QuerySource<Input> {
+		return this.fromRowsClient(async () => [...(await this.materializeInputRows()), ...rows])
+	}
+	private clientSet(rows: Input[], _op: string): QuerySource<Input> {
+		return this.fromRowsClient(async () =>
+			this.applyClientSet(await this.materializeInputRows(), rows, _op)
+		)
+	}
+	private clientSetBy<Key>(
+		other: QuerySource<Input> | Input[],
+		keySelector: (item: Input) => Key,
+		_op: string
+	): QuerySource<Input> {
+		return this.fromRowsClient(async () =>
+			this.applyClientSetBy(
+				await this.materializeInputRows(),
+				await this.toRows(other),
+				keySelector,
+				_op
+			)
+		)
+	}
+	private fromRowsClient(fn: () => Promise<Input[]>): QuerySource<Input> {
+		const knex = this.knex as Knex
+		const table = this.state.tableName
+		const src = new KnexClientRowsQuerySource<Input>(knex, table, fn, this.state.orders)
+		return src as unknown as QuerySource<Input>
+	}
+	private async applyClientSet(a: Input[], b: Input[], op: string): Promise<Input[]> {
+		const { stableKey } = (await import('@linq.ts/core/provide')) as unknown as {
+			stableKey: (v: unknown) => string
+		}
+		if (op === 'union') {
+			const seen = new Set<string>()
+			const out: Input[] = []
+			for (const r of [...a, ...b]) {
+				const k = stableKey(r)
+				if (!seen.has(k)) {
+					seen.add(k)
+					out.push(r)
+				}
+			}
+			return out
+		}
+		if (op === 'intersect') {
+			const bs = new Set(b.map(stableKey))
+			const seen = new Set<string>()
+			const out: Input[] = []
+			for (const r of a) {
+				const k = stableKey(r)
+				if (bs.has(k) && !seen.has(k)) {
+					seen.add(k)
+					out.push(r)
+				}
+			}
+			return out
+		}
+		const bs = new Set(b.map(stableKey))
+		const seen = new Set<string>()
+		const out: Input[] = []
+		for (const r of a) {
+			const k = stableKey(r)
+			if (!bs.has(k) && !seen.has(k)) {
+				seen.add(k)
+				out.push(r)
+			}
+		}
+		return out
+	}
+	private async applyClientSetBy<Key>(
+		_a: Input[],
+		_b: Input[],
+		_k: (item: Input) => Key,
+		_op: string
+	): Promise<Input[]> {
+		// Keyed variants dedup/filter by key but keep first-seen rows (C# IntersectBy/ExceptBy semantics).
+		const ka = _a.map((r) => stableKeyOf(_k(r)))
+		const kb = new Set(_b.map((r) => stableKeyOf(_k(r))))
+		const seen = new Set<string>()
+		const out: Input[] = []
+		const keep = (i: number): boolean =>
+			_op === 'union'
+				? !seen.has(ka[i])
+				: _op === 'intersect'
+					? kb.has(ka[i]) && !seen.has(ka[i])
+					: !kb.has(ka[i]) && !seen.has(ka[i])
+		_a.forEach((r, i) => {
+			if (keep(i)) {
+				seen.add(ka[i])
+				out.push(r)
+			}
+		})
+		return out
+	}
+	reverse(): QuerySource<Input> {
+		if (this.state.orders.length === 0)
+			throw new Error(
+				'reverse() without ordering is not supported on Knex: add orderBy() first or materialize with toArray()'
+			)
+		const ro = reverseOrders(this.state.orders)
+		return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, {
+			...this.state,
+			orders: ro,
+			query: toKnexOrderChain(ro)(this.state.query.clone().clear('order') as Knex.QueryBuilder),
+		})
+	}
+	append(_i: Input): QuerySource<Input> {
+		throw new Error(
+			'append() is not supported on Knex as a single statement: materialize with toArray() first'
+		)
+	}
+	prepend(_i: Input): QuerySource<Input> {
+		throw new Error(
+			'prepend() is not supported on Knex as a single statement: materialize with toArray() first'
+		)
+	}
+	skipWhile(_p: (item: Input) => boolean): QuerySource<Input> {
+		throw new Error(
+			'skipWhile() needs a predicate-dependent bound and has no single-SELECT form on Knex: materialize with toArray() first'
+		)
+	}
+	takeWhile(_p: (item: Input) => boolean): QuerySource<Input> {
+		throw new Error(
+			'takeWhile() needs a predicate-dependent bound and has no single-SELECT form on Knex: materialize with toArray() first'
+		)
+	}
+	skipLast(_n: number): QuerySource<Input> {
+		throw new Error(
+			'skipLast() is not supported on Knex as a single statement: materialize with toArray() first'
+		)
+	}
+	takeLast(_n: number): QuerySource<Input> {
+		throw new Error(
+			'takeLast() is not supported on Knex as a single statement: materialize with toArray() first'
+		)
+	}
+	chunk(_s: number): QuerySource<Input[]> {
+		throw new Error(
+			'chunk() is not supported on Knex as a single statement: materialize with toArray() first'
+		)
+	}
+	zip<Other, Result>(
+		_o: QuerySource<Other> | Other[],
+		_s: (a: Input, b: Other) => Result
+	): QuerySource<Result> {
+		throw new Error(
+			'zip() is not supported on Knex as a single statement: materialize with toArray() first'
+		)
+	}
+	selectMany<Output>(
+		_s: (item: Input) => QuerySource<Output> | Output[] | Iterable<Output>
+	): QuerySource<Output> {
+		throw new Error(
+			'selectMany() over nested in-memory collections is not supported on Knex: use a table-valued inner via join, or materialize with toArray() first'
+		)
+	}
+	groupJoin<Inner, Key, Result>(
+		inner: QuerySource<Inner> | Inner[] | string,
+		outerKey: (item: Input) => Key,
+		innerKey: (item: Inner) => Key,
+		result: (outer: Input, group: SubQuerySource<Inner>) => Result
+	): QuerySource<Result> {
+		// Knex joins another *table*: the inner side must be a table name or a
+		// plain KnexQuerySource over one table (in-memory inners need rows).
+		let innerTable: string
+		if (typeof inner === 'string') innerTable = inner
+		else if (Array.isArray(inner)) {
+			throw new Error(
+				'Knex groupJoin of in-memory rows is not supported: pass a table name or a KnexQuerySource over one table'
+			)
+		} else if (inner instanceof KnexQuerySource) {
+			innerTable = (inner as KnexQuerySource<Inner>).tableName
+			const st = (inner as KnexQuerySource<Inner>).state
+			if (
+				st.skipCount > 0 ||
+				st.takeCount !== null ||
+				st.distinctFlag ||
+				st.orders.length > 0 ||
+				st.joinCount > 0
+			) {
+				throw new Error(
+					'Knex groupJoin of a filtered/ordered inner query is not supported yet: pass a plain table name or an unfiltered KnexQuerySource'
+				)
+			}
+		} else {
+			throw new Error(
+				'Knex groupJoin of an async QuerySource is not supported: pass a table name or a KnexQuerySource over one table'
+			)
+		}
+		const parsedOuterKey = parseValue(outerKey as (item: Input) => LxValue, 'outer')
+		const parsedInnerKey = parseValue(innerKey as unknown as (item: Input) => LxValue, 'inner')
+		const parsedResult = parseGroupJoinResult<OuterOf<Input>, Inner, Result>(result as never)
+		const innerAlias = nextJoinAlias(this.state.joinCount)
+		const groupScope = { outerAlias: this.state.tableName, innerAlias }
+		const keyExpr = toKnexExpr(parsedOuterKey, false, groupScope)
+		const keyColumn =
+			parsedOuterKey instanceof DbVariable ? parsedOuterKey.name.replace(/^__outer\./, '') : null
+		const specScope = { outerAlias: this.state.tableName, innerAlias }
+		const outerSelects: { alias: string; expr: DbValue | DbObject<unknown> }[] = []
+		const aggregates: {
+			alias: string
+			op: string
+			arg: import('@linq.ts/core/provide').DbValue | null
+			filters: import('@linq.ts/core/provide').DbValue[]
+		}[] = []
+		for (const [alias, value] of Object.entries(parsedResult.properties)) {
+			if (value instanceof DbObject) {
+				throw new Error(
+					`Unsupported groupJoin projection '${alias}': nested objects are not supported; project flat outer columns and group aggregates.`
+				)
+			}
+			if (
+				value instanceof DbVariable &&
+				(value.name === '__key' || value.name.startsWith('__key.'))
+			) {
+				throw new Error(
+					`Unsupported groupJoin projection '${alias}': the group key rides on the join keys; project outer columns instead of the bare group key.`
+				)
+			}
+			if (
+				value instanceof DbOperator &&
+				['__count', '__sum', '__avg', '__min', '__max'].includes(value.operator)
+			) {
+				const filters =
+					(value as unknown as { aggFilters?: import('@linq.ts/core/provide').DbValue[] })
+						.aggFilters ?? []
+				const arg =
+					value.operands.length === 0
+						? null
+						: (value.operands[0] as import('@linq.ts/core/provide').DbValue)
+				if (arg !== null && !isInnerRef(arg)) {
+					throw new Error(
+						`Unsupported groupJoin aggregate '${alias}': aggregates must reference the group (g), not outer columns.`
+					)
+				}
+				aggregates.push({ alias, op: value.operator, arg, filters })
+				continue
+			}
+			// Anything else must be an outer-column expression (scoped `__outer.*`).
+			outerSelects.push({ alias, expr: value as DbValue })
+		}
+		void specScope
+		// Reject unsupported result shapes BEFORE emitting SQL: groupJoin rows
+		// only support flat outer-column projections + group aggregates.
+		const badOuter = outerSelects.find(({ expr }) => !isOuterRef(expr))
+		if (badOuter) {
+			throw new Error(
+				`Unsupported groupJoin projection '${badOuter.alias}': only outer columns (o.*) and group aggregates (g.count/sum/avg/min/max) are supported.`
+			)
+		}
+		const clause = toKnexGroupJoin({
+			outerAlias: this.state.tableName,
+			innerTable,
+			innerAlias,
+			outerKey: parsedOuterKey,
+			innerKey: parsedInnerKey,
+			keyColumn,
+			keyExpr,
+			outerSelects: outerSelects as never,
+			aggregates: aggregates as never,
+			mode: 'left',
+		})
+		const combined = this.cloneWith(clause, {
+			joinCount: this.state.joinCount + 1,
+		}) as unknown as KnexQuerySource<Result>
+		// Post-process renames `__gj_key` away: groupJoin rows carry only the
+		// projected shape. The key column itself is preserved when projected.
+		return combined
+	}
+	protected orderByInternal(
+		selector: (item: Input) => any,
+		direction: 'asc' | 'desc'
+	): QuerySource<Input> {
+		const parsed = parseValue(selector)
+		const orders: KnexOrdering[] = [{ selector: parsed, direction }]
+		return this.cloneWith(toKnexOrderChain(orders), { orders })
+	}
+	protected thenByInternal(
+		selector: (item: Input) => any,
+		direction: 'asc' | 'desc'
+	): QuerySource<Input> {
+		const parsed = parseValue(selector)
+		const orders: KnexOrdering[] = [...this.state.orders, { selector: parsed, direction }]
+		return this.cloneWith(toKnexOrderChain(orders), { orders })
+	}
+	skip(n: number): QuerySource<Input> {
+		if (!Number.isInteger(n) || n < 0)
+			throw new Error(`skip(n) requires a non-negative integer, got ${n}`)
+		return this.cloneWith(
+			(q) =>
+				this.state.takeCount === null ? q.offset(n).limit(-1) : q.offset(this.state.skipCount + n),
+			{ skipCount: this.state.skipCount + n }
+		)
+	}
+	take(n: number): QuerySource<Input> {
+		if (!Number.isInteger(n) || n < 0)
+			throw new Error(`take(n) requires a non-negative integer, got ${n}`)
+		const next = this.state.takeCount === null ? n : Math.min(this.state.takeCount, n)
+		return this.cloneWith((q) => q.limit(next), { takeCount: next })
+	}
+	distinct(): QuerySource<Input> {
+		return this.cloneWith((q) => q.distinct(), { distinctFlag: true })
+	}
+	join<Inner, Key, Result>(
+		inner: QuerySource<Inner> | Inner[] | string,
+		outerKey: (item: Input) => Key,
+		innerKey: (item: Inner) => Key,
+		result: (outer: Input, inner: Inner | null) => Result,
+		mode: JoinKind = 'inner'
+	): QuerySource<Result> {
+		let innerTable: string
+		if (typeof inner === 'string') innerTable = inner
+		else if (Array.isArray(inner))
+			throw new Error(
+				'Knex join of in-memory rows is not supported: pass a table name or a KnexQuerySource over one table'
+			)
+		else if (inner instanceof KnexQuerySource) {
+			innerTable = (inner as KnexQuerySource<Inner>).tableName
+			const st = (inner as KnexQuerySource<Inner>).state
+			if (
+				st.skipCount > 0 ||
+				st.takeCount !== null ||
+				st.distinctFlag ||
+				st.orders.length > 0 ||
+				st.joinCount > 0
+			)
+				throw new Error('Knex join of a filtered/ordered inner query is not supported yet')
+		} else throw new Error('Knex join of an async QuerySource is not supported')
+		const innerAlias = nextJoinAlias(this.state.joinCount)
+		const clause = toKnexJoin({
+			innerTable: innerTable!,
+			innerAlias,
+			outerAlias: this.state.tableName,
+			outerKey: parseValue(outerKey as (item: Input) => LxValue, 'outer'),
+			innerKey: parseValue(innerKey as unknown as (item: Input) => LxValue, 'inner'),
+			result: parseJoinResult(result),
+			mode,
+		})
+		return this.cloneWith(clause, {
+			joinCount: this.state.joinCount + 1,
+		}) as unknown as KnexQuerySource<Result>
+	}
+	groupBy<Key extends LxValue, Result>(
+		keySelector: (item: Input) => Key,
+		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result
+	): QuerySource<Result> {
+		return this.cloneWith(
+			toKnexGroupBy(parseValue(keySelector), parseGroupResult<Input, Key, Result>(resultSelector))
+		) as unknown as KnexQuerySource<Result>
+	}
+	aggregateBy<Key, Acc>(
+		_k: (item: Input) => Key,
+		_s: Acc,
+		_f: (acc: Acc, item: Input) => Acc
+	): QuerySource<{ key: Key; value: Acc }> {
+		throw new Error(
+			'aggregateBy() with an arbitrary fold is not supported on Knex: use groupBy() plus sum/count/avg/min/max, or materialize with toArray() first'
+		)
+	}
+	async count(predicate?: (item: Input) => boolean): Promise<number> {
+		const base = this.aggregateBase()
+		if (predicate) {
+			const e = toKnexExpr(parsePredicate(predicate), true)
+			base.whereRaw(e.text, e.bindings as string[])
+		}
+		const r = await base.count('* as count').first()
+		return Number(r?.count ?? 0)
+	}
+	longCount(predicate?: (item: Input) => boolean): Promise<number> {
+		return this.count(predicate)
+	}
+	private aggregateBase(): Knex.QueryBuilder {
+		if (this.state.skipCount === 0 && this.state.takeCount === null)
+			return this.state.query.clone().clearSelect()
+		return (this.knex as Knex).queryBuilder().select('*').from(this.state.query.clone().as('__agg'))
+	}
+	private async aggregateOne(
+		fn: 'SUM' | 'AVG' | 'MIN' | 'MAX',
+		selector?: (item: Input) => number
+	): Promise<number> {
+		if (!selector)
+			throw new Error(
+				`parameterless ${fn.toLowerCase()}() over a table row is not supported on Knex: pass a selector (e.g. .sum((u) => u.age)), or materialize scalars with toArray() first`
+			)
+		const inner = toKnexExpr(parseScalarLambda(selector as (item: Input) => number))
+		const base = this.aggregateBase()
+		const q = base.select(
+			base.client.raw(`${fn}(${inner.text}) as value`, inner.bindings as string[])
+		)
+		const r = await q.first()
+		return Number(r?.value ?? 0)
+	}
+	async sum(s?: (item: Input) => number): Promise<number> {
+		return this.aggregateOne('SUM', s)
+	}
+	async avg(s?: (item: Input) => number): Promise<number> {
+		return this.aggregateOne('AVG', s)
+	}
+	async min(s?: (item: Input) => number): Promise<number> {
+		return this.aggregateOne('MIN', s)
+	}
+	async max(s?: (item: Input) => number): Promise<number> {
+		return this.aggregateOne('MAX', s)
+	}
+	async minBy<Key>(keySelector: (item: Input) => Key): Promise<Input | null> {
+		const e = toKnexExpr(parseScalarLambda(keySelector as (item: Input) => Key))
+		const rows = await postProcessKnexQuery<Input>(
+			this.state.query
+				.clone()
+				.orderByRaw(`${e.text} asc`, e.bindings as string[])
+				.limit(1)
+		)
+		return rows[0] ?? null
+	}
+	async maxBy<Key>(keySelector: (item: Input) => Key): Promise<Input | null> {
+		const e = toKnexExpr(parseScalarLambda(keySelector as (item: Input) => Key))
+		const rows = await postProcessKnexQuery<Input>(
+			this.state.query
+				.clone()
+				.orderByRaw(`${e.text} desc`, e.bindings as string[])
+				.limit(1)
+		)
+		return rows[0] ?? null
+	}
+	async aggregate<Acc>(
+		seed: Acc,
+		func: (acc: Acc, item: Input) => Acc,
+		resultSelector?: (acc: Acc) => any
+	): Promise<any> {
+		const rows = await this.materializeInputRows()
+		let acc = seed
+		for (const r of rows) acc = func(acc, r)
+		return resultSelector ? resultSelector(acc) : acc
+	}
+	async defaultIfEmpty(defaultValue: Input): Promise<Input> {
+		try {
+			return await this.first()
+		} catch {
+			return defaultValue
+		}
+	}
+	get tableName(): string {
+		return this.state.tableName
+	}
 }
 class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
-  constructor(knex: unknown, private table: string, private fn: () => Promise<T[]>, private ord: KnexOrdering[]) { super(knex) }
-  private cache: T[] | null = null
-  private async rows(): Promise<T[]> { if (this.cache === null) this.cache = await this.fn(); return this.cache }
-  private async sub(): Promise<import('@linq.ts/core/provide').ArraySubQuerySource<T>> {
-    const { ArraySubQuerySource } = await import('@linq.ts/core/provide')
-    return new ArraySubQuerySource<T>(await this.rows())
-  }
-  where(_p: (item: T) => boolean): QuerySource<T> { return KnexClientRowsQuerySource.fromSync(this, (s) => s.where(_p)) }
-  select<O>(_s: (item: T) => O): QuerySource<O> { return KnexClientRowsQuerySource.fromSync(this, (s) => s.select(_s)) as unknown as QuerySource<O> }
-  async toArray(): Promise<T[]> { return this.rows() }
-  async first(): Promise<T> { const r = await this.rows(); if (r.length === 0) throw new InvalidOperationException('Sequence contains no elements (first)'); return r[0] }
-  async single(): Promise<T> { const r = await this.rows(); if (r.length === 0) throw new InvalidOperationException('Sequence contains no elements (single)'); if (r.length > 1) throw new InvalidOperationException('Sequence contains more than one element (single)'); return r[0] }
-  async last(): Promise<T> { const r = await this.rows(); if (r.length === 0) throw new InvalidOperationException('Sequence contains no elements (last)'); return r[r.length - 1] }
-  async elementAt(i: number): Promise<T> { const r = await this.rows(); if (i < 0 || i >= r.length) throw new InvalidOperationException(`Index ${i} is out of range (elementAt)`); return r[i] }
-  async any(p?: (item: T) => boolean): Promise<boolean> { const r = await this.rows(); return p ? r.some(p) : r.length > 0 }
-  async all(p: (item: T) => boolean): Promise<boolean> { return (await this.rows()).every(p) }
-  async contains(v: T): Promise<boolean> { return (await this.rows()).some((x) => JSON.stringify(x) === JSON.stringify(v)) }
-  async sequenceEqual(o: QuerySource<T> | T[]): Promise<boolean> { const a = await this.rows(); const b = Array.isArray(o) ? o : await o.toArray(); return a.length === b.length && a.every((v, i) => JSON.stringify(v) === JSON.stringify(b[i])) }
-  concat(_o: QuerySource<T> | T[]): QuerySource<T> { throw new Error('chained ops after a client-side set op are not supported on Knex: materialize with toArray() first') }
-  union(_o: QuerySource<T> | T[]): QuerySource<T> { throw new Error('chained ops after a client-side set op are not supported on Knex: materialize with toArray() first') }
-  intersect(_o: QuerySource<T> | T[]): QuerySource<T> { throw new Error('chained ops after a client-side set op are not supported on Knex: materialize with toArray() first') }
-  except(_o: QuerySource<T> | T[]): QuerySource<T> { throw new Error('chained ops after a client-side set op are not supported on Knex: materialize with toArray() first') }
-  skip(_n: number): QuerySource<T> { return KnexClientRowsQuerySource.fromSync(this, (s) => s.skip(_n)) }
-  take(_n: number): QuerySource<T> { return KnexClientRowsQuerySource.fromSync(this, (s) => s.take(_n)) }
-  distinct(): QuerySource<T> { return KnexClientRowsQuerySource.fromSync(this, (s) => s.distinct()) }
-  private fromSub(f: (s: import('@linq.ts/core/provide').ArraySubQuerySource<T>) => import('@linq.ts/core/provide').SubQuerySource<T>): KnexClientRowsQuerySource<T> {
-    return KnexClientRowsQuerySource.fromSync(this, f)
-  }
-  static fromSync<T>(parent: KnexClientRowsQuerySource<T>, f: (s: import('@linq.ts/core/provide').ArraySubQuerySource<T>) => import('@linq.ts/core/provide').SubQuerySource<T> | import('@linq.ts/core/provide').SubQuerySource<unknown>): KnexClientRowsQuerySource<T> {
-    return new KnexClientRowsQuerySource<T>(parent.knex, parent.table, async () => {
-      const { ArraySubQuerySource } = await import('@linq.ts/core/provide')
-      const sub = new ArraySubQuerySource<T>(await parent.rows())
-      return (f(sub) as unknown as import('@linq.ts/core/provide').SubQuerySource<T>).toArray()
-    }, parent.ord)
-  }
-  join<Inner, Key, Result>(_a: QuerySource<Inner> | Inner[], _b: (item: T) => Key, _c: (item: Inner) => Key, _d: (outer: T, inner: Inner | null) => Result, _m?: JoinKind): QuerySource<Result> { throw new Error('chained ops after a client-side set op are not supported on Knex: materialize with toArray() first') }
-  groupBy<Key extends LxValue, Result>(_k: (item: T) => Key, _r: (key: Key, items: SubQuerySource<T>) => Result): QuerySource<Result> { throw new Error('chained ops after a client-side set op are not supported on Knex: materialize with toArray() first') }
-  async count(p?: (item: T) => boolean): Promise<number> { const r = await this.rows(); return p ? r.filter(p).length : r.length }
-  async sum(s?: (item: T) => number): Promise<number> { const r = await this.rows(); return s ? r.reduce((a, x) => a + s(x), 0) : (r as unknown as number[]).reduce((a, x) => a + x, 0) }
-  async avg(s?: (item: T) => number): Promise<number> { const r = await this.rows(); if (r.length === 0) return 0; const t = s ? r.reduce((a, x) => a + s(x), 0) : (r as unknown as number[]).reduce((a, x) => a + x, 0); return t / r.length }
-  async min(s?: (item: T) => number): Promise<number> { const r = await this.rows(); const vs = s ? r.map(s) : (r as unknown as number[]); return vs.length === 0 ? 0 : Math.min(...vs) }
-  async max(s?: (item: T) => number): Promise<number> { const r = await this.rows(); const vs = s ? r.map(s) : (r as unknown as number[]); return vs.length === 0 ? 0 : Math.max(...vs) }
-  voidTable(): string { return this.table }
+	constructor(
+		knex: unknown,
+		private table: string,
+		private fn: () => Promise<T[]>,
+		private ord: KnexOrdering[]
+	) {
+		super(knex)
+	}
+	private cache: T[] | null = null
+	private async rows(): Promise<T[]> {
+		if (this.cache === null) this.cache = await this.fn()
+		return this.cache
+	}
+	where(_p: (item: T) => boolean): QuerySource<T> {
+		return KnexClientRowsQuerySource.fromSync(this, (s) => s.where(_p))
+	}
+	select<O>(_s: (item: T) => O): QuerySource<O> {
+		return KnexClientRowsQuerySource.fromSync(this, (s) =>
+			s.select(_s)
+		) as unknown as QuerySource<O>
+	}
+	async toArray(): Promise<T[]> {
+		return this.rows()
+	}
+	async first(): Promise<T> {
+		const r = await this.rows()
+		if (r.length === 0) throw new InvalidOperationException('Sequence contains no elements (first)')
+		return r[0]
+	}
+	async single(): Promise<T> {
+		const r = await this.rows()
+		if (r.length === 0)
+			throw new InvalidOperationException('Sequence contains no elements (single)')
+		if (r.length > 1)
+			throw new InvalidOperationException('Sequence contains more than one element (single)')
+		return r[0]
+	}
+	async last(): Promise<T> {
+		const r = await this.rows()
+		if (r.length === 0) throw new InvalidOperationException('Sequence contains no elements (last)')
+		return r[r.length - 1]
+	}
+	async elementAt(i: number): Promise<T> {
+		const r = await this.rows()
+		if (i < 0 || i >= r.length)
+			throw new InvalidOperationException(`Index ${i} is out of range (elementAt)`)
+		return r[i]
+	}
+	async any(p?: (item: T) => boolean): Promise<boolean> {
+		const r = await this.rows()
+		return p ? r.some(p) : r.length > 0
+	}
+	async all(p: (item: T) => boolean): Promise<boolean> {
+		return (await this.rows()).every(p)
+	}
+	async contains(v: T): Promise<boolean> {
+		return (await this.rows()).some((x) => JSON.stringify(x) === JSON.stringify(v))
+	}
+	async sequenceEqual(o: QuerySource<T> | T[]): Promise<boolean> {
+		const a = await this.rows()
+		const b = Array.isArray(o) ? o : await o.toArray()
+		return a.length === b.length && a.every((v, i) => JSON.stringify(v) === JSON.stringify(b[i]))
+	}
+	concat(_o: QuerySource<T> | T[]): QuerySource<T> {
+		throw new Error(
+			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
+		)
+	}
+	union(_o: QuerySource<T> | T[]): QuerySource<T> {
+		throw new Error(
+			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
+		)
+	}
+	intersect(_o: QuerySource<T> | T[]): QuerySource<T> {
+		throw new Error(
+			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
+		)
+	}
+	except(_o: QuerySource<T> | T[]): QuerySource<T> {
+		throw new Error(
+			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
+		)
+	}
+	skip(_n: number): QuerySource<T> {
+		return KnexClientRowsQuerySource.fromSync(this, (s) => s.skip(_n))
+	}
+	take(_n: number): QuerySource<T> {
+		return KnexClientRowsQuerySource.fromSync(this, (s) => s.take(_n))
+	}
+	distinct(): QuerySource<T> {
+		return KnexClientRowsQuerySource.fromSync(this, (s) => s.distinct())
+	}
+	static fromSync<T>(
+		parent: KnexClientRowsQuerySource<T>,
+		f: (
+			s: import('@linq.ts/core/provide').ArraySubQuerySource<T>
+		) =>
+			| import('@linq.ts/core/provide').SubQuerySource<T>
+			| import('@linq.ts/core/provide').SubQuerySource<unknown>
+	): KnexClientRowsQuerySource<T> {
+		return new KnexClientRowsQuerySource<T>(
+			parent.knex,
+			parent.table,
+			async () => {
+				const { ArraySubQuerySource } = await import('@linq.ts/core/provide')
+				const sub = new ArraySubQuerySource<T>(await parent.rows())
+				return (f(sub) as unknown as import('@linq.ts/core/provide').SubQuerySource<T>).toArray()
+			},
+			parent.ord
+		)
+	}
+	join<Inner, Key, Result>(
+		_a: QuerySource<Inner> | Inner[],
+		_b: (item: T) => Key,
+		_c: (item: Inner) => Key,
+		_d: (outer: T, inner: Inner | null) => Result,
+		_m?: JoinKind
+	): QuerySource<Result> {
+		throw new Error(
+			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
+		)
+	}
+	groupBy<Key extends LxValue, Result>(
+		_k: (item: T) => Key,
+		_r: (key: Key, items: SubQuerySource<T>) => Result
+	): QuerySource<Result> {
+		throw new Error(
+			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
+		)
+	}
+	async count(p?: (item: T) => boolean): Promise<number> {
+		const r = await this.rows()
+		return p ? r.filter(p).length : r.length
+	}
+	async sum(s?: (item: T) => number): Promise<number> {
+		const r = await this.rows()
+		return s
+			? r.reduce((a, x) => a + s(x), 0)
+			: (r as unknown as number[]).reduce((a, x) => a + x, 0)
+	}
+	async avg(s?: (item: T) => number): Promise<number> {
+		const r = await this.rows()
+		if (r.length === 0) return 0
+		const t = s
+			? r.reduce((a, x) => a + s(x), 0)
+			: (r as unknown as number[]).reduce((a, x) => a + x, 0)
+		return t / r.length
+	}
+	async min(s?: (item: T) => number): Promise<number> {
+		const r = await this.rows()
+		const vs = s ? r.map(s) : (r as unknown as number[])
+		return vs.length === 0 ? 0 : Math.min(...vs)
+	}
+	async max(s?: (item: T) => number): Promise<number> {
+		const r = await this.rows()
+		const vs = s ? r.map(s) : (r as unknown as number[])
+		return vs.length === 0 ? 0 : Math.max(...vs)
+	}
+	voidTable(): string {
+		return this.table
+	}
 }
 export class KnexQueryProvider implements QueryProvider {
-  constructor(private knex: Knex) {}
-  from<Input>(tableName: string): KnexQuerySource<Input> { return new KnexQuerySource<Input>(this.knex, tableName) }
-  range(start: number, count: number): QuerySource<number> {
-    if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0) throw new Error(`range(start, count) requires integers with count >= 0, got ${start}, ${count}`)
-    const knex = this.knex
-    const rows = Array.from({ length: count }, (_, i) => start + i)
-    const src = new KnexClientRowsQuerySource<number>(knex, '__range', async () => rows, [])
-    return src as unknown as QuerySource<number>
-  }
-  repeat<T>(value: T, count: number): QuerySource<T> {
-    if (!Number.isInteger(count) || count < 0) throw new Error(`repeat(value, count) requires count >= 0, got ${count}`)
-    const src = new KnexClientRowsQuerySource<T>(this.knex, '__repeat', async () => Array.from({ length: count }, () => value), [])
-    return src as unknown as QuerySource<T>
-  }
-  empty<T>(): QuerySource<T> {
-    const src = new KnexClientRowsQuerySource<T>(this.knex, '__empty', async () => [], [])
-    return src as unknown as QuerySource<T>
-  }
+	constructor(private knex: Knex) {}
+	from<Input>(tableName: string): KnexQuerySource<Input> {
+		return new KnexQuerySource<Input>(this.knex, tableName)
+	}
+	range(start: number, count: number): QuerySource<number> {
+		if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
+			throw new Error(
+				`range(start, count) requires integers with count >= 0, got ${start}, ${count}`
+			)
+		const knex = this.knex
+		const rows = Array.from({ length: count }, (_, i) => start + i)
+		const src = new KnexClientRowsQuerySource<number>(knex, '__range', async () => rows, [])
+		return src as unknown as QuerySource<number>
+	}
+	repeat<T>(value: T, count: number): QuerySource<T> {
+		if (!Number.isInteger(count) || count < 0)
+			throw new Error(`repeat(value, count) requires count >= 0, got ${count}`)
+		const src = new KnexClientRowsQuerySource<T>(
+			this.knex,
+			'__repeat',
+			async () => Array.from({ length: count }, () => value),
+			[]
+		)
+		return src as unknown as QuerySource<T>
+	}
+	empty<T>(): QuerySource<T> {
+		const src = new KnexClientRowsQuerySource<T>(this.knex, '__empty', async () => [], [])
+		return src as unknown as QuerySource<T>
+	}
 }

@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { type User, provider } from './provider'
+import { provider, type User } from './provider'
 
 describe('Basic filtering and projection', () => {
 	it('should filter users by age', async () => {

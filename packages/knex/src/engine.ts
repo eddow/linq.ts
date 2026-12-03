@@ -1,8 +1,8 @@
 import {
+	DbAtom,
 	DbObject,
 	DbOperator,
 	type DbValue,
-	DbAtom,
 	DbVariable,
 	isArithmeticOperator,
 	isBooleanStringOperator,
@@ -22,11 +22,13 @@ export async function postProcessKnexQuery<Output>(output: Promise<Output[]>): P
 		for (const [key, value] of Object.entries(row as Record<string, unknown>)) {
 			if (key.startsWith('_') && key.endsWith('_values')) {
 				const originalKey = key.slice(1, -7)
-				convertedRow[originalKey] = typeof value === 'string' && value ? (value as string).split(',') : []
+				convertedRow[originalKey] =
+					typeof value === 'string' && value ? (value as string).split(',') : []
 			} else if (key === '_count') {
 				convertedRow.count = Number.parseInt(value as string, 10)
 			} else {
-				convertedRow[key] = (usedMarkers as Record<string, unknown>)[value as string] ?? (value as unknown)
+				convertedRow[key] =
+					(usedMarkers as Record<string, unknown>)[value as string] ?? (value as unknown)
 			}
 		}
 		return convertedRow as Output
@@ -59,7 +61,11 @@ function paren(e: SqlExpr): SqlExpr {
 }
 
 /** `client.raw` with our `SqlExpr` bindings (knex types want `string[]`-ish). */
-function knexRaw(client: { raw: Knex['raw'] }, text: string, bindings: SqlExpr['bindings']): Knex.Raw {
+function knexRaw(
+	client: { raw: Knex['raw'] },
+	text: string,
+	bindings: SqlExpr['bindings']
+): Knex.Raw {
 	return client.raw(text, bindings as string[])
 }
 
@@ -144,7 +150,12 @@ export function toKnexExpr(
 				throw new Error(`Logical operator '${op}' requires at least 2 operands`)
 			}
 			const sep = op === '&&' ? ' AND ' : ' OR '
-			return paren(combine((operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope)), sep))
+			return paren(
+				combine(
+					(operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope)),
+					sep
+				)
+			)
 		}
 		if (op === '!') {
 			if (operands.length !== 1) {
@@ -192,7 +203,10 @@ export function toKnexExpr(
 				throw new Error(`Operator '??' requires exactly 2 operands`)
 			}
 			const parts = (operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope))
-			return { text: `COALESCE(${parts[0].text}, ${parts[1].text})`, bindings: parts.flatMap((p) => p.bindings) }
+			return {
+				text: `COALESCE(${parts[0].text}, ${parts[1].text})`,
+				bindings: parts.flatMap((p) => p.bindings),
+			}
 		}
 		if (op === '?:') {
 			if (operands.length !== 3) {
@@ -265,7 +279,10 @@ export function toKnexExpr(
 			if (operands.length === 0) {
 				throw new Error(`Operator 'concat' requires at least 1 operand`)
 			}
-			return combine((operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope)), ' || ')
+			return combine(
+				(operands as DbValue[]).map((o) => toKnexExpr(o, whereMode, scope)),
+				' || '
+			)
 		}
 
 		// --- Math.floor/ceil/round/abs → SQL (also used for expression decade keys) ---
@@ -488,7 +505,7 @@ function toKnexJoinObject(obj: DbObject<any>, scope: KnexScope): SqlExpr {
 	return { text: parts.join(', '), bindings }
 }
 
-export interface KnexQueryState<Input> {
+export interface KnexQueryState<_Input> {
 	query: Knex.QueryBuilder
 	tableName: string
 	orders: KnexOrdering[]
@@ -534,12 +551,14 @@ export interface KnexGroupJoinSpec {
  * incl. `items.where(..)` filters) via `COUNT(CASE...)`/`SUM(CASE...)`.
  * Only the documented shape is supported; anything else throws explicitly.
  */
-export function toKnexGroupJoin(spec: KnexGroupJoinSpec): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
+export function toKnexGroupJoin(
+	spec: KnexGroupJoinSpec
+): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
 	return (query) => {
 		const scope: KnexScope = { outerAlias: spec.outerAlias, innerAlias: spec.innerAlias }
 		const outerKey = toKnexExpr(spec.outerKey, false, scope)
 		const innerKey = toKnexExpr(spec.innerKey, false, scope)
-		let next = query.joinRaw(`left join ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
+		const next = query.joinRaw(`left join ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
 			spec.innerTable,
 			spec.innerAlias,
 			...outerKey.bindings,
@@ -564,7 +583,8 @@ export function toKnexGroupJoin(spec: KnexGroupJoinSpec): (query: Knex.QueryBuil
 				bindings.push(...(cond?.bindings ?? []), alias)
 				continue
 			}
-			if (arg === null) throw new Error(`Group aggregate '${op}' requires exactly one selector argument`)
+			if (arg === null)
+				throw new Error(`Group aggregate '${op}' requires exactly one selector argument`)
 			const inner = toKnexExpr(arg, false, scope)
 			const target = cond ? `CASE WHEN ${cond.text} THEN ${inner.text} END` : inner.text
 			const sqlAgg = { __sum: 'SUM', __avg: 'AVG', __min: 'MIN', __max: 'MAX' }[op] ?? null
@@ -591,7 +611,7 @@ MariaDB	JSON_ARRAYAGG()	10.2.7 (2017)	Compatible with MySQL syntax.
 SQL Server	FOR JSON PATH	2016	Different syntax but full JSON generation.
 SQLite	json_group_array()	3.38.0 (Feb 2022)	Very recent addition! Not in many Linux distros yet.
 */
-export function toKnexGroupBy<Input, Key, Result extends object>(
+export function toKnexGroupBy<_Input, _Key, Result extends object>(
 	keySelector: DbValue,
 	resultSelector: DbObject<Result>
 ): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
@@ -771,26 +791,32 @@ function rebuildOperator(op: string, parts: SqlExpr[]): SqlExpr {
 
 /** Scalar projection: `select(u => u.age)` returns a single column (aliased `value`). */
 export function toKnexSelectScalar(selector: DbValue): (query: any) => any {
-  return (query) => {
-    const expr = selector.type.kind === 'boolean' ? booleanCase(toKnexExpr(selector)) : toKnexExpr(selector)
-    return query.select(knexRaw(query.client, `${expr.text} as ??`, [...expr.bindings, 'value']))
-  }
+	return (query) => {
+		const expr =
+			selector.type.kind === 'boolean' ? booleanCase(toKnexExpr(selector)) : toKnexExpr(selector)
+		return query.select(knexRaw(query.client, `${expr.text} as ??`, [...expr.bindings, 'value']))
+	}
 }
 
-
-
 export interface KnexSetSpec {
-  kind: 'union' | 'unionAll' | 'intersect' | 'except'
-  left: Knex.QueryBuilder
-  right: Knex.QueryBuilder
+	kind: 'union' | 'unionAll' | 'intersect' | 'except'
+	left: Knex.QueryBuilder
+	right: Knex.QueryBuilder
 }
 
 /** Combine two builders with a SQL set operator (single statement). */
 export function toKnexSetOp(spec: KnexSetSpec): Knex.QueryBuilder {
-  const knex = spec.left.client
-  const op = spec.kind === 'union' ? 'union' : spec.kind === 'unionAll' ? 'unionAll' : spec.kind === 'intersect' ? 'intersect' : 'except'
-  // knex supports union/intersect/except chaining on the left builder.
-  const chained = (spec.left as any)[op](spec.right)
-  void knex
-  return chained as Knex.QueryBuilder
+	const knex = spec.left.client
+	const op =
+		spec.kind === 'union'
+			? 'union'
+			: spec.kind === 'unionAll'
+				? 'unionAll'
+				: spec.kind === 'intersect'
+					? 'intersect'
+					: 'except'
+	// knex supports union/intersect/except chaining on the left builder.
+	const chained = (spec.left as any)[op](spec.right)
+	void knex
+	return chained as Knex.QueryBuilder
 }

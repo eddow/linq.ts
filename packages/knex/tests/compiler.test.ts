@@ -1,7 +1,7 @@
-import { expect } from 'chai'
 import { DbAtom, DbOperator, DbVariable } from '@linq.ts/core/provide'
+import { expect } from 'chai'
 import { toKnexExpr } from '../src/engine'
-import { type User, clearQueries, executedQueries, provider } from './provider'
+import { clearQueries, executedQueries, provider, type User } from './provider'
 
 const age = new DbVariable('age', {})
 const name = new DbVariable('name', {})
@@ -104,7 +104,6 @@ describe('where matrix matches Array results', () => {
 		expect(notHR.map((r) => r.name)).to.deep.equal(['Bob', 'David'])
 	})
 })
-
 
 describe('expression projection', () => {
 	beforeEach(() => {

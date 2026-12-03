@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { type User, provider } from './provider'
+import { provider, type User } from './provider'
 
 describe('Grouping', () => {
 	it('should group users by department', async () => {
@@ -74,9 +74,18 @@ describe('First and defaultIfEmpty', () => {
 	it('should throw for empty query (firstOrDefault returns null)', async () => {
 		const query = provider.from<User>('users').where((user) => user.age > 100)
 		let err: unknown = null
-		try { await query.first() } catch (e) { err = e }
+		try {
+			await query.first()
+		} catch (e) {
+			err = e
+		}
 		expect((err as Error)?.message).to.match(/no elements/)
-		expect(await provider.from<User>('users').where((user) => user.age > 100).firstOrDefault()).to.be.null
+		expect(
+			await provider
+				.from<User>('users')
+				.where((user) => user.age > 100)
+				.firstOrDefault()
+		).to.be.null
 	})
 
 	it('should return default value for empty query', async () => {

@@ -6,22 +6,22 @@ export const DbOperation = {
 		return op1 !== op2
 	},
 	'<'<Input extends number | string | boolean>(...ops: Input[]): boolean {
-		return ops.every((op, i) => i === 0 || op < ops[i-1])
+		return ops.every((op, i) => i === 0 || op < ops[i - 1])
 	},
 	'>'<Input extends number | string | boolean>(...ops: Input[]): boolean {
-		return ops.every((op, i) => i === 0 || op > ops[i-1])
+		return ops.every((op, i) => i === 0 || op > ops[i - 1])
 	},
 	'<='<Input extends number | string | boolean>(...ops: Input[]): boolean {
-		return ops.every((op, i) => i === 0 || op <= ops[i-1])
+		return ops.every((op, i) => i === 0 || op <= ops[i - 1])
 	},
 	'>='<Input extends number | string | boolean>(...ops: Input[]): boolean {
-		return ops.every((op, i) => i === 0 || op >= ops[i-1])
+		return ops.every((op, i) => i === 0 || op >= ops[i - 1])
 	},
 	'&&'(...ops: boolean[]): boolean {
-		return ops.every(op => op)
+		return ops.every((op) => op)
 	},
 	'||'(...ops: boolean[]): boolean {
-		return ops.some(op => op)
+		return ops.some((op) => op)
 	},
 
 	'+'(...ops: number[]): number {
@@ -122,7 +122,7 @@ export const DbOperation = {
 		return Math.min(...ops)
 	},
 	pow(op1: number, op2: number): number {
-		return Math.pow(op1, op2)
+		return op1 ** op2
 	},
 	round(op: number): number {
 		return Math.round(op)
@@ -151,7 +151,7 @@ export const DbOperation = {
 	},
 
 	like(op: string, pattern: string): boolean {
-		const regex = new RegExp('^' + pattern.replace(/%/g, '.*').replace(/_/g, '.') + '$')
+		const regex = new RegExp(`^${pattern.replace(/%/g, '.*').replace(/_/g, '.')}$`)
 		return regex.test(op)
-	}
+	},
 }

@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { type User, clearQueries, executedQueries, getDb, provider } from './provider'
+import { clearQueries, executedQueries, getDb, provider, type User } from './provider'
 
 describe('Executed sqlite statements', () => {
 	beforeEach(() => {
