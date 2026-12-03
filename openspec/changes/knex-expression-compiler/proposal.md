@@ -22,6 +22,6 @@ Remote queries only work for demos: `where` handles only `Variable OP Literal` p
 
 ## Impact
 
-- Code: `packages/prov-knex/src/engine.ts` (major), `packages/prov-knex/src/index.ts` (aggregation paths), `packages/core/src/parse.ts` (group-result agg capture if needed).
-- Tests: extend `packages/prov-knex/tests/` with nested-where, expression-select, aggregation, groupBy-agg matrices on sqlite.
+- Code: `packages/knex/src/engine.ts` (major), `packages/knex/src/index.ts` (aggregation paths), `packages/core/src/parse.ts` (group-result agg capture if needed).
+- Tests: extend `packages/knex/tests/` with nested-where, expression-select, aggregation, groupBy-agg matrices on sqlite.
 - No `QuerySource` API change.

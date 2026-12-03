@@ -2,7 +2,7 @@
 
 ## 1. Version bumps
 
-- [x] 1.1 Bump root + core + prov-knex `package.json` deps (knex 3.3, TS 5.9, tsup 9, tsx 4.23, mocha 12, chai 6, concurrently 10, sqlite3 6, @types/node 24, acorn 8.19, biome 2.x) and verify `pnpm install` completes clean
+- [x] 1.1 Bump root + core + knex `package.json` deps (knex 3.3, TS 5.9, tsup 9, tsx 4.23, mocha 12, chai 6, concurrently 10, sqlite3 6, @types/node 24, acorn 8.19, biome 2.x) and verify `pnpm install` completes clean
 - [x] 1.2 Refresh `pnpm-lock.yaml`, fix `.npmrc` unknown-config warning, add `.nvmrc` (Node 24) and verify fresh `pnpm install --frozen-lockfile` passes
 
 ## 2. Verification on new toolchain

@@ -7,9 +7,9 @@
 
 ## 2. Knex provider repair
 
-- [x] 2.1 Replace `GivenDbValue→DbAtom`, `VariableDbValue→DbVariable` in `engine.ts`, fix `Object.entries` unknown casts, and verify `tsc --noEmit -p packages/prov-knex/tsconfig.json` passes
+- [x] 2.1 Replace `GivenDbValue→DbAtom`, `VariableDbValue→DbVariable` in `engine.ts`, fix `Object.entries` unknown casts, and verify `tsc --noEmit -p packages/knex/tsconfig.json` passes
 - [x] 2.2 Expose protected Knex handle on `BaseQuerySource` and update `KnexQuerySource` call sites, verified by tsc clean
-- [x] 2.3 Rebuild `core` dist with `tsup` before typechecking `prov-knex` and verify `pnpm -r build` succeeds
+- [x] 2.3 Rebuild `core` dist with `tsup` before typechecking `knex` and verify `pnpm -r build` succeeds
 
 ## 3. Runner and hygiene
 

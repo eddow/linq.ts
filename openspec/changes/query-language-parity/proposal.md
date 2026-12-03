@@ -25,5 +25,5 @@ Even with a complete expression compiler, the language surface is too small for 
 ## Impact
 
 - **BREAKING** (additive, minor): `QuerySource` interface grows; custom providers must implement new abstract members (provide default throws with migration note).
-- Code: `packages/core/src/query.ts`, `array.ts`, `parse.ts`, `nodes.ts`; `packages/prov-knex/src/engine.ts`, `index.ts`; tests in both packages.
+- Code: `packages/core/src/query.ts`, `array.ts`, `parse.ts`, `nodes.ts`; `packages/knex/src/engine.ts`, `index.ts`; tests in both packages.
 - Depends on `revive-stabilize` (green tree) and `knex-expression-compiler` (expression core reused for join keys and group keys).

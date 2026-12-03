@@ -86,7 +86,7 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
-  packages/prov-knex:
+  packages/knex:
     dependencies:
       '@linq.ts/core':
         specifier: workspace:*
