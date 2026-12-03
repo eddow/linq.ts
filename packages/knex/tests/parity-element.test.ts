@@ -100,4 +100,14 @@ describe('query-language-parity: element accessors', () => {
 		}
 		expect((err as Error).message).to.match(/out of range/)
 	})
+	it('unordered last probes COUNT + OFFSET without full buffering', async () => {
+		clearQueries()
+		const remote = await provider.from<User>('users').last()
+		const local = await fromArray(arrayUsers).last()
+		expect(remote).to.deep.equal(local)
+		// COUNT probe + one OFFSET/LIMIT row fetch — never full materialization.
+		expect(executedQueries).to.have.length(2)
+		expect(executedQueries[0].sql.toLowerCase()).to.contain('count')
+		expect(executedQueries[1].sql.toLowerCase()).to.contain('limit')
+	})
 })

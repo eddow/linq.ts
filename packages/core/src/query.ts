@@ -30,6 +30,8 @@ export interface QuerySource<Input> {
 	select<Output>(selector: (item: Input) => Output): QuerySource<Output>
 	selectIndexed<Output>(selector: (item: Input, index: number) => Output): QuerySource<Output>
 	toArray(): Promise<Input[]>
+	/** Row-by-row iteration without full buffering (cursor on remote providers). */
+	[Symbol.asyncIterator](): AsyncIterator<Input, void, void> | AsyncGenerator<Input, void, void>
 	first(predicate?: (item: Input) => boolean): Promise<Input>
 	firstOrDefault(
 		predicate?: ((item: Input) => boolean) | null,
@@ -251,6 +253,9 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 		throw new Error('selectIndexed must be implemented by the provider')
 	}
 	abstract toArray(): Promise<Input[]>
+	async *[Symbol.asyncIterator](): AsyncGenerator<Input, void, void> {
+		for (const row of await this.toArray()) yield row
+	}
 	abstract first(predicate?: (item: Input) => boolean): Promise<Input>
 	async firstOrDefault(
 		predicate?: ((item: Input) => boolean) | null,

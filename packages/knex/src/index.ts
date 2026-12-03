@@ -24,6 +24,7 @@ import {
 	type KnexOrdering,
 	type KnexQueryState,
 	nextJoinAlias,
+	nextSubqueryAlias,
 	postProcessKnexQuery,
 	toKnexExpr,
 	toKnexGroupBy,
@@ -97,6 +98,7 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, {
 			...this.state,
 			...(patch ?? {}),
+			composed: true,
 			query: mutate(this.state.query.clone()),
 		})
 	}
@@ -136,6 +138,51 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 			Input[]
 		>
 	}
+	private async *iterateRows(): AsyncGenerator<Input, void, void> {
+		const scalar = (this.state as unknown as { scalarMode?: boolean }).scalarMode === true
+		const stream: AsyncIterable<Record<string, unknown>> = this.state.query.stream({
+			objectMode: true,
+		}) as unknown as AsyncIterable<Record<string, unknown>>
+		try {
+			for await (const row of stream) {
+				if (scalar) {
+					yield (row as Record<string, unknown>).value as unknown as Input
+					continue
+				}
+				const [mapped] = await postProcessKnexQuery<Record<string, unknown>>(
+					Promise.resolve([row])
+				)
+				yield mapped as unknown as Input
+			}
+		} finally {
+			// Early `break` out of `for await` lands here: destroy the cursor
+			// so the driver stops fetching instead of draining the table.
+			const readable = stream as unknown as { destroy?: () => void; destroyed?: boolean }
+			if (typeof readable.destroy === 'function' && readable.destroyed !== true) {
+				readable.destroy()
+			}
+		}
+	}
+	/** Row-by-row cursor streaming: `for await` never buffers the full set. */
+	[Symbol.asyncIterator](): AsyncGenerator<Input, void, void> {
+		return this.iterateRows()
+	}
+	/**
+	 * Deferred plan inspection: compile the composed query to parameterized
+	 * SQL without executing anything (`executedQueries` stays empty).
+	 */
+	toSQL(): { sql: string; bindings: unknown[] } {
+		const built = this.state.query.toSQL()
+		return { sql: built.sql, bindings: [...(built.bindings as unknown[])] }
+	}
+	/**
+	 * Statement list for the composed query. Single-element today; grows
+	 * if composition ever needs multi-statement lowering (then this and the
+	 * budget table in `tests/diagnostics.test.ts` update together).
+	 */
+	toQueryPlan(): { sql: string; bindings: unknown[] }[] {
+		return [this.toSQL()]
+	}
 	private async probe(limit: number): Promise<Input[]> {
 		return postProcessKnexQuery<Input>(this.state.query.clone().limit(limit))
 	}
@@ -164,10 +211,17 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Input>)
 			: this
 		if (q.state.orders.length === 0) {
-			const rows = await q.materializeInputRows()
+			// Unordered: COUNT probe, then the last row by offset — never
+			// materialize the full set. Empty table throws InvalidOperation.
+			const total = await q.count()
+			if (total === 0)
+				throw new InvalidOperationException('Sequence contains no elements (last)')
+			const rows = await postProcessKnexQuery<Input>(
+				q.state.query.clone().offset(total - 1).limit(1)
+			)
 			if (rows.length === 0)
 				throw new InvalidOperationException('Sequence contains no elements (last)')
-			return rows[rows.length - 1]
+			return rows[0]
 		}
 		const ro = reverseOrders(q.state.orders)
 		const rows = await postProcessKnexQuery<Input>(
@@ -261,6 +315,7 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		})
 		return new KnexQuerySource<Input>(this.knex as Knex, this.state.tableName, {
 			...this.state,
+			composed: true,
 			query: combined,
 		})
 	}
@@ -309,7 +364,11 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 			)
 			.from(unioned.as('__u'))
 		const rebuilt = knex.queryBuilder().select('*').from(inner.as('__d')).where('__rn', 1)
-		return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: rebuilt })
+		return new KnexQuerySource<Input>(knex, this.state.tableName, {
+			...this.state,
+			composed: true,
+			query: rebuilt,
+		})
 	}
 	intersect(other: QuerySource<Input> | Input[]): QuerySource<Input> {
 		if (Array.isArray(other)) return this.clientSet(other, 'intersect')
@@ -344,7 +403,11 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 				.clearSelect()
 				.select((kb as DbVariable).name)
 		)
-		return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: out })
+		return new KnexQuerySource<Input>(knex, this.state.tableName, {
+			...this.state,
+			composed: true,
+			query: out,
+		})
 	}
 	except(other: QuerySource<Input> | Input[]): QuerySource<Input> {
 		if (Array.isArray(other)) return this.clientSet(other, 'except')
@@ -377,7 +440,11 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 				.clearSelect()
 				.select((kb as DbVariable).name)
 		)
-		return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: out })
+		return new KnexQuerySource<Input>(knex, this.state.tableName, {
+			...this.state,
+			composed: true,
+			query: out,
+		})
 	}
 	distinctBy<Key>(keySelector: (item: Input) => Key): QuerySource<Input> {
 		// First-wins parity with Array via a window function: ROW_NUMBER() OVER
@@ -410,7 +477,11 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		void outer
 		// Rebuild over the windowed subquery: one statement, first row per key.
 		const rebuilt = knex.queryBuilder().select('*').from(inner.as('__d')).where('__rn', 1)
-		return new KnexQuerySource<Input>(knex, this.state.tableName, { ...this.state, query: rebuilt })
+		return new KnexQuerySource<Input>(knex, this.state.tableName, {
+			...this.state,
+			composed: true,
+			query: rebuilt,
+		})
 	}
 	private clientConcat(rows: Input[]): QuerySource<Input> {
 		return this.fromRowsClient(async () => [...(await this.materializeInputRows()), ...rows])
@@ -574,27 +645,21 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		innerKey: (item: Inner) => Key,
 		result: (outer: Input, group: SubQuerySource<Inner>) => Result
 	): QuerySource<Result> {
-		// Knex joins another *table*: the inner side must be a table name or a
-		// plain KnexQuerySource over one table (in-memory inners need rows).
-		let innerTable: string
+		// Knex joins another table or a composed subquery: table names and
+		// KnexQuerySource inners (plain or composed) work; in-memory rows need data.
+		let innerTable: string = ''
+		let innerSubquery: Knex.QueryBuilder | null = null
 		if (typeof inner === 'string') innerTable = inner
 		else if (Array.isArray(inner)) {
 			throw new Error(
 				'Knex groupJoin of in-memory rows is not supported: pass a table name or a KnexQuerySource over one table'
 			)
 		} else if (inner instanceof KnexQuerySource) {
-			innerTable = (inner as KnexQuerySource<Inner>).tableName
 			const st = (inner as KnexQuerySource<Inner>).state
-			if (
-				st.skipCount > 0 ||
-				st.takeCount !== null ||
-				st.distinctFlag ||
-				st.orders.length > 0 ||
-				st.joinCount > 0
-			) {
-				throw new Error(
-					'Knex groupJoin of a filtered/ordered inner query is not supported yet: pass a plain table name or an unfiltered KnexQuerySource'
-				)
+			if (!st.composed && !(st as unknown as { scalarMode?: boolean }).scalarMode) {
+				innerTable = (inner as KnexQuerySource<Inner>).tableName
+			} else {
+				innerSubquery = st.query.clone()
 			}
 		} else {
 			throw new Error(
@@ -604,12 +669,14 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		const parsedOuterKey = parseValue(outerKey as (item: Input) => LxValue, 'outer')
 		const parsedInnerKey = parseValue(innerKey as unknown as (item: Input) => LxValue, 'inner')
 		const parsedResult = parseGroupJoinResult<OuterOf<Input>, Inner, Result>(result as never)
-		const innerAlias = nextJoinAlias(this.state.joinCount)
-		const groupScope = { outerAlias: this.state.tableName, innerAlias }
+		const innerAlias = innerSubquery
+			? nextSubqueryAlias(this.state.subqueryCount)
+			: nextJoinAlias(this.state.joinCount)
+		const groupScope = { outerAlias: this.state.rootAlias, innerAlias }
 		const keyExpr = toKnexExpr(parsedOuterKey, false, groupScope)
 		const keyColumn =
 			parsedOuterKey instanceof DbVariable ? parsedOuterKey.name.replace(/^__outer\./, '') : null
-		const specScope = { outerAlias: this.state.tableName, innerAlias }
+		const specScope = { outerAlias: this.state.rootAlias, innerAlias }
 		const outerSelects: { alias: string; expr: DbValue | DbObject<unknown> }[] = []
 		const aggregates: {
 			alias: string
@@ -663,8 +730,9 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 			)
 		}
 		const clause = toKnexGroupJoin({
-			outerAlias: this.state.tableName,
-			innerTable,
+			outerAlias: this.state.rootAlias,
+			innerTable: innerTable ?? '',
+			innerSubquery: innerSubquery ?? undefined,
 			innerAlias,
 			outerKey: parsedOuterKey,
 			innerKey: parsedInnerKey,
@@ -674,9 +742,11 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 			aggregates: aggregates as never,
 			mode: 'left',
 		})
-		const combined = this.cloneWith(clause, {
-			joinCount: this.state.joinCount + 1,
-		}) as unknown as KnexQuerySource<Result>
+		const patch: Partial<Omit<KnexQueryState<Input>, 'query' | 'tableName'>> =
+			innerSubquery != null
+				? { joinCount: this.state.joinCount + 1, subqueryCount: this.state.subqueryCount + 1 }
+				: { joinCount: this.state.joinCount + 1 }
+		const combined = this.cloneWith(clause, patch) as unknown as KnexQuerySource<Result>
 		// Post-process renames `__gj_key` away: groupJoin rows carry only the
 		// projected shape. The key column itself is preserved when projected.
 		return combined
@@ -722,45 +792,92 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		result: (outer: Input, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
 	): QuerySource<Result> {
-		let innerTable: string
+		let innerTable: string = ''
+		let innerSubquery: Knex.QueryBuilder | null = null
 		if (typeof inner === 'string') innerTable = inner
 		else if (Array.isArray(inner))
 			throw new Error(
 				'Knex join of in-memory rows is not supported: pass a table name or a KnexQuerySource over one table'
 			)
 		else if (inner instanceof KnexQuerySource) {
-			innerTable = (inner as KnexQuerySource<Inner>).tableName
 			const st = (inner as KnexQuerySource<Inner>).state
-			if (
-				st.skipCount > 0 ||
-				st.takeCount !== null ||
-				st.distinctFlag ||
-				st.orders.length > 0 ||
-				st.joinCount > 0
-			)
-				throw new Error('Knex join of a filtered/ordered inner query is not supported yet')
+			if (!st.composed && !(st as unknown as { scalarMode?: boolean }).scalarMode) {
+				// Plain-table inner: keep the single-table join path so emitted
+				// SQL for existing operators stays byte-identical.
+				innerTable = (inner as KnexQuerySource<Inner>).tableName
+			} else {
+				// Composed inner (filtered/ordered/paged/joined/grouped):
+				// embed its built query as an aliased subquery.
+				innerSubquery = st.query.clone()
+			}
 		} else throw new Error('Knex join of an async QuerySource is not supported')
-		const innerAlias = nextJoinAlias(this.state.joinCount)
-		const clause = toKnexJoin({
-			innerTable: innerTable!,
-			innerAlias,
-			outerAlias: this.state.tableName,
-			outerKey: parseValue(outerKey as (item: Input) => LxValue, 'outer'),
-			innerKey: parseValue(innerKey as unknown as (item: Input) => LxValue, 'inner'),
-			result: parseJoinResult(result),
-			mode,
-		})
-		return this.cloneWith(clause, {
-			joinCount: this.state.joinCount + 1,
-		}) as unknown as KnexQuerySource<Result>
+		// A grouped outer selects aggregates, not `table.*`: later join keys
+		// (`__outer.col`) would compile against the base table and miss.
+		// Wrap the grouped builder as `from(<grouped sql>) as <alias>` so the
+		// outer scope addresses the grouped rows. Non-grouped outers keep
+		// the existing builder path (byte-identical SQL).
+		const outerNeedsWrap = this.state.query.toSQL().sql.toLowerCase().includes('group by')
+		const outerAlias = outerNeedsWrap
+			? `__sqo${this.state.subqueryCount}`
+			: this.state.rootAlias
+		const outerBase: (query: Knex.QueryBuilder) => Knex.QueryBuilder = outerNeedsWrap
+			? () => this.wrapSelfAsSubquery(outerAlias)
+			: (query) => query
+		const innerAlias = innerSubquery
+			? nextSubqueryAlias(this.state.subqueryCount + (outerNeedsWrap ? 1 : 0))
+			: nextJoinAlias(this.state.joinCount)
+		const clause = (query: Knex.QueryBuilder): Knex.QueryBuilder =>
+			toKnexJoin({
+				innerTable: innerTable!,
+				innerSubquery: innerSubquery ?? undefined,
+				innerAlias,
+				outerAlias,
+				outerKey: parseValue(outerKey as (item: Input) => LxValue, 'outer'),
+				innerKey: parseValue(innerKey as unknown as (item: Input) => LxValue, 'inner'),
+				result: parseJoinResult(result),
+				mode,
+			})(outerBase(query))
+		const patch: Partial<Omit<KnexQueryState<Input>, 'query' | 'tableName'>> =
+			innerSubquery != null
+				? { joinCount: this.state.joinCount + 1, subqueryCount: this.state.subqueryCount + 1 }
+				: { joinCount: this.state.joinCount + 1 }
+		const withWrap =
+			outerNeedsWrap
+				? {
+						...patch,
+						rootAlias: outerAlias,
+						hasSubqueryRoot: true,
+						subqueryCount: (patch.subqueryCount ?? this.state.subqueryCount) + 1,
+					}
+				: patch
+		return this.cloneWith(clause, withWrap) as unknown as KnexQuerySource<Result>
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (item: Input) => Key,
 		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result
 	): QuerySource<Result> {
+		// The grouped builder selects aggregates, not `table.*`: any later
+		// operator (join/set-op/aggregate/probe) sees a composed builder, so
+		// mark the state. Join inners are routed to subquery embedding while
+		// plain post-group terminals reuse this same builder directly.
 		return this.cloneWith(
 			toKnexGroupBy(parseValue(keySelector), parseGroupResult<Input, Key, Result>(resultSelector))
 		) as unknown as KnexQuerySource<Result>
+	}
+	/**
+	 * Wrap the current builder as `select * from (<built sql>) as <alias>` so
+	 * later operators see a single addressable row source instead of a raw
+	 * grouped/table builder. Used for grouped outers entering a join.
+	 */
+	private wrapSelfAsSubquery(alias: string): Knex.QueryBuilder {
+		const knex = this.knex as Knex
+		const built = this.state.query.toSQL()
+		return knex
+			.queryBuilder()
+			.select('*')
+			.from(
+				knex.raw(`(${built.sql}) as ??`, [...(built.bindings as never[]), alias] as never)
+			)
 	}
 	aggregateBy<Key, Acc>(
 		_k: (item: Input) => Key,
@@ -881,6 +998,9 @@ class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
 	}
 	async toArray(): Promise<T[]> {
 		return this.rows()
+	}
+	async *[Symbol.asyncIterator](): AsyncGenerator<T, void, void> {
+		for (const row of await this.rows()) yield row
 	}
 	async first(): Promise<T> {
 		const r = await this.rows()

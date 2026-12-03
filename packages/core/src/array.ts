@@ -809,6 +809,9 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 	toArray(): Promise<Input[]> {
 		return Promise.resolve(this.directSource.toArray())
 	}
+	async *[Symbol.asyncIterator](): AsyncGenerator<Input, void, void> {
+		for (const row of this.directSource.toArray()) yield row
+	}
 	first(p?: (item: Input) => boolean): Promise<Input> {
 		return Promise.resolve(this.directSource.first(p))
 	}

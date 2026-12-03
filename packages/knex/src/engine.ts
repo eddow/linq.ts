@@ -433,6 +433,8 @@ export function nextJoinAlias(joinCount: number): string {
 export interface KnexJoinSpec {
 	/** Inner table name (aliased to `innerAlias` in the JOIN). */
 	innerTable: string
+	/** Pre-built inner subquery (when the inner is a composed query, not a plain table). */
+	innerSubquery?: Knex.QueryBuilder
 	innerAlias: string
 	outerAlias: string
 	outerKey: DbValue
@@ -457,14 +459,30 @@ export function toKnexJoin(spec: KnexJoinSpec): (query: any) => any {
 		const outerKey = toKnexExpr(spec.outerKey, false, scope)
 		const innerKey = toKnexExpr(spec.innerKey, false, scope)
 		// `joinRaw` (not `.join()`) so both tables can be aliased without
-		// Knex quoting quirks; keys compile to `alias`.`col` pairs.
+		// Knex quoting quirks; keys compile to `alias`.`col` pairs. A composed
+		// inner embeds as `(<subquery SQL>) as <alias>` with its bindings
+		// spliced first so parameter order matches the placeholders.
 		const joinKeyword = spec.mode === 'left' ? 'left join' : 'inner join'
-		let next = query.joinRaw(`${joinKeyword} ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
-			spec.innerTable,
-			spec.innerAlias,
-			...outerKey.bindings,
-			...innerKey.bindings,
-		])
+		let next: any
+		if (spec.innerSubquery) {
+			const built = spec.innerSubquery.toSQL()
+			next = query.joinRaw(
+				`${joinKeyword} (${built.sql}) as ?? on ${outerKey.text} = ${innerKey.text}`,
+				[
+					...(built.bindings as unknown[]),
+					spec.innerAlias,
+					...outerKey.bindings,
+					...innerKey.bindings,
+				] as string[]
+			)
+		} else {
+			next = query.joinRaw(`${joinKeyword} ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
+				spec.innerTable,
+				spec.innerAlias,
+				...outerKey.bindings,
+				...innerKey.bindings,
+			])
+		}
 		// Project the join result: scoped columns compile to
 		// `alias`.`col`, then alias to the requested output name.
 		const parts: string[] = []
@@ -508,11 +526,23 @@ function toKnexJoinObject(obj: DbObject<any>, scope: KnexScope): SqlExpr {
 export interface KnexQueryState<_Input> {
 	query: Knex.QueryBuilder
 	tableName: string
+	/** Display alias for the root. Equals `tableName` for plain tables; the
+	 *  generated `__sqN` alias once the root is a composed subquery. Join
+	 *  scopes qualify outer columns against this — it must match the alias
+	 *  the root is actually addressable under. */
+	rootAlias: string
 	orders: KnexOrdering[]
 	skipCount: number
 	takeCount: number | null
 	distinctFlag: boolean
 	joinCount: number
+	/** Set once any operator composes the builder (where/select/order/skip/take/distinct/join/group/set-op). Plain-table inners must be uncomposed. */
+	composed: boolean
+	/** Monotonic subquery-join aliases (`__sq0`, `__sq1`, …), disjoint from `__jN`. */
+	subqueryCount: number
+	/** True once the root builder is `from(subquery)` — informational; the
+	 *  builder itself is the source of truth for SQL emission. */
+	hasSubqueryRoot: boolean
 	/** Scalar `select(u => u.col)` projects a single `value` column unwrapped by `toArray()`. */
 	scalarMode?: boolean
 }
@@ -522,17 +552,28 @@ export function initialKnexState<Input>(knex: Knex, tableName: string): KnexQuer
 	return {
 		query: knex(tableName),
 		tableName,
+		rootAlias: tableName,
 		orders: [],
 		skipCount: 0,
 		takeCount: null,
 		distinctFlag: false,
 		joinCount: 0,
+		composed: false,
+		subqueryCount: 0,
+		hasSubqueryRoot: false,
 	}
+}
+
+/** Aliased subquery for the next composed-join inner (`__sq0`, `__sq1`, …). */
+export function nextSubqueryAlias(subqueryCount: number): string {
+	return `__sq${subqueryCount}`
 }
 export interface KnexGroupJoinSpec {
 	/** Outer table alias in the joined query. */
 	outerAlias: string
 	innerTable: string
+	/** Pre-built inner subquery (when the inner is a composed query, not a plain table). */
+	innerSubquery?: Knex.QueryBuilder
 	innerAlias: string
 	outerKey: DbValue
 	innerKey: DbValue
@@ -558,12 +599,19 @@ export function toKnexGroupJoin(
 		const scope: KnexScope = { outerAlias: spec.outerAlias, innerAlias: spec.innerAlias }
 		const outerKey = toKnexExpr(spec.outerKey, false, scope)
 		const innerKey = toKnexExpr(spec.innerKey, false, scope)
-		const next = query.joinRaw(`left join ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
-			spec.innerTable,
-			spec.innerAlias,
-			...outerKey.bindings,
-			...innerKey.bindings,
-		])
+		const next: any = spec.innerSubquery
+			? query.joinRaw(`left join (${spec.innerSubquery.toSQL().sql}) as ?? on ${outerKey.text} = ${innerKey.text}`, [
+				...(spec.innerSubquery.toSQL().bindings as unknown[]),
+				spec.innerAlias,
+				...outerKey.bindings,
+				...innerKey.bindings,
+			] as string[])
+			: query.joinRaw(`left join ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
+				spec.innerTable,
+				spec.innerAlias,
+				...outerKey.bindings,
+				...innerKey.bindings,
+			])
 		const parts: string[] = []
 		const bindings: unknown[] = []
 		// Group key first (also the GROUP BY target).
@@ -806,7 +854,6 @@ export interface KnexSetSpec {
 
 /** Combine two builders with a SQL set operator (single statement). */
 export function toKnexSetOp(spec: KnexSetSpec): Knex.QueryBuilder {
-	const knex = spec.left.client
 	const op =
 		spec.kind === 'union'
 			? 'union'
@@ -816,7 +863,26 @@ export function toKnexSetOp(spec: KnexSetSpec): Knex.QueryBuilder {
 					? 'intersect'
 					: 'except'
 	// knex supports union/intersect/except chaining on the left builder.
-	const chained = (spec.left as any)[op](spec.right)
-	void knex
-	return chained as Knex.QueryBuilder
+	// Branches that already compose order/limit (e.g. orderBy().take())
+	// cannot sit bare in a UNION — sqlite rejects `... union ... order by`.
+	// Wrap such branches as `select * from (<branch sql>)` so the set-op
+	// stays one valid statement. Plain branches chain directly (identical
+	// SQL to before).
+	const needsWrap = (qb: Knex.QueryBuilder): boolean => {
+		const stmts = (qb as unknown as { _statements?: { grouping: string }[] })._statements ?? []
+		return stmts.some((s) => s.grouping === 'order' || s.grouping === 'limit')
+	}
+	const maybeWrap = (qb: Knex.QueryBuilder): Knex.QueryBuilder => {
+		if (!needsWrap(qb)) return qb
+		const built = qb.toSQL()
+		const knexInstance = qb.client as unknown as Knex
+		return knexInstance
+			.queryBuilder()
+			.select('*')
+			.from(knexInstance.raw(`(${built.sql})`, built.bindings as never))
+	}
+	const left = maybeWrap(spec.left)
+	const right = maybeWrap(spec.right)
+	const chained = (left as never as Record<string, (arg: unknown) => unknown>)[op](right)
+	return chained as unknown as Knex.QueryBuilder
 }
