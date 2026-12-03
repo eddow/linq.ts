@@ -7,22 +7,33 @@ Paginated, deduplicated, deterministically ordered queries that behave identical
 ## Requirements
 
 ### Requirement: Skip/take pagination
-`skip(n).take(m)` returns the deterministic window over the ordered (or insertion-ordered) source.
+The system SHALL return the deterministic window `skip(n).take(m)` over the ordered (or insertion-ordered) source.
 
 #### Scenario: Second page
 - **WHEN** running `orderBy(age).skip(1).take(2)` over 4 users
 - **THEN** both providers return the same 2 rows and Knex emits `LIMIT 2 OFFSET 1`.
 
 ### Requirement: Distinct projection
-`distinct()` deduplicates rows by value equality (Array) / `SELECT DISTINCT` (Knex).
+The system SHALL deduplicate rows via `distinct()` by value equality (Array) / `SELECT DISTINCT` (Knex).
 
 #### Scenario: Unique departments
 - **WHEN** selecting `department` then `distinct()`
 - **THEN** each department appears once in the same set on both providers.
 
 ### Requirement: Multi-key ordering
-Chained `orderBy().thenBy()` (and descending variants) orders by successive keys stably.
+The system SHALL order by successive keys stably for chained `orderBy().thenBy()` (and descending variants).
 
 #### Scenario: Department then age
 - **WHEN** running `orderBy(department).thenBy(age)`
 - **THEN** rows group by department with ascending age inside each group on both providers.
+
+### Requirement: Single-key ordering
+The system SHALL order rows via `orderBy(selector)` ascending and `orderByDescending(selector)` descending, composable with `where`/`select`.
+
+#### Scenario: Order by age ascending and descending
+- **WHEN** running `from(users).orderBy(u => u.age).toArray()` and `from(users).orderByDescending(u => u.age).toArray()` over 4 users
+- **THEN** both providers return Charlie,Alice,Bob,David and David,Bob,Alice,Charlie respectively.
+
+#### Scenario: Order by transformed key composed with filter and projection
+- **WHEN** running `from(users).where(u => u.age > 20).orderBy(u => u.name).select(u => ({ name: u.name, age: u.age })).toArray()`
+- **THEN** both providers return Alice, Bob, David in name order with projected shape.
