@@ -2,6 +2,7 @@ import { type Expression, type Literal, parse } from 'acorn'
 import {
 	type AnalyzedObject,
 	DbObject,
+	DbVariable,
 	type DbValue,
 	type LxObject,
 	type LxValue,
@@ -148,6 +149,13 @@ export function parseGroupResult<
 	const expr = functionNode.body
 	const properties: Record<string, DbValue> = {}
 
+	// `key` → group key, `items` → aggregate sentinel (see nodes.ts capture).
+	const groupVarMap: Record<string, DbValue> = {
+		[keyParam.name]: new DbVariable('__key', {}),
+		[itemsParam.name]: new DbVariable('__items', {}),
+	}
+
+
 	for (const prop of expr.properties) {
 		if (prop.type === 'Property') {
 			const key =
@@ -155,15 +163,7 @@ export function parseGroupResult<
 
 			// Parse the value expression, replacing references to key and items parameters
 			const valueExpr = prop.value as Expression
-			const parsedValue = toDbValue(
-				parseExpression(
-					valueExpr /*, {
-					[keyParam.name]: new DbVariable('key', {}),
-					[itemsParam.name]: new DbVariable('items', {}),
-				}*/
-				),
-				{}
-			)
+			const parsedValue = toDbValue(parseExpression(valueExpr, groupVarMap), {})
 
 			properties[key] = parsedValue
 		}

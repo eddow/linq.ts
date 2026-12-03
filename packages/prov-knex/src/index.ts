@@ -14,6 +14,7 @@ import type { Knex } from 'knex'
 import {
 	type KnexQueryState,
 	postProcessKnexQuery,
+	toKnexExpr,
 	toKnexGroupBy,
 	toKnexOrderBy,
 	toKnexSelect,
@@ -86,34 +87,37 @@ export class KnexQuerySource<Input extends LxObject> extends BaseQuerySource<Inp
 		})
 	}
 
-	// Aggregation methods
+	// Aggregation methods — selectors compile through toKnexExpr (never
+	// string-interpolated), so expressions like `u.age * 2` aggregate too.
+	// Knex `.sum/.avg/...` helpers can't take raw expressions portably, so
+	// we select the aggregate raw and read the single row back.
 	async count(): Promise<number> {
 		const result = await this.state.query.count('* as count').first()
 		return Number(result?.count ?? 0)
 	}
 
+	private async aggregate(fn: 'SUM' | 'AVG' | 'MIN' | 'MAX', selector?: (item: Input) => number): Promise<number> {
+		const inner = selector ? toKnexExpr(parseValue(selector)) : { text: '*', bindings: [] as unknown[] }
+		const base = this.state.query.clone().clearSelect()
+		const q = base.select(base.client.raw(`${fn}(${inner.text}) as value`, inner.bindings))
+		const result = await q.first()
+		return Number(result?.value ?? 0)
+	}
+
 	async sum(selector: (item: Input) => number): Promise<number> {
-		const column = parseValue(selector)
-		const result = await this.state.query.sum(`${column} as sum`).first()
-		return Number(result?.sum ?? 0)
+		return this.aggregate('SUM', selector)
 	}
 
 	async avg(selector: (item: Input) => number): Promise<number> {
-		const column = parseValue(selector)
-		const result = await this.state.query.avg(`${column} as avg`).first()
-		return Number(result?.avg ?? 0)
+		return this.aggregate('AVG', selector)
 	}
 
 	async min(selector: (item: Input) => number): Promise<number> {
-		const column = parseValue(selector)
-		const result = await this.state.query.min(`${column} as min`).first()
-		return Number(result?.min ?? 0)
+		return this.aggregate('MIN', selector)
 	}
 
 	async max(selector: (item: Input) => number): Promise<number> {
-		const column = parseValue(selector)
-		const result = await this.state.query.max(`${column} as max`).first()
-		return Number(result?.max ?? 0)
+		return this.aggregate('MAX', selector)
 	}
 
 	async defaultIfEmpty(defaultValue: Input): Promise<Input> {

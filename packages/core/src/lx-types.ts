@@ -127,6 +127,8 @@ export class DbOperator<Op extends string> extends DbValue {
 			case 'endsWith':
 			case 'isEmpty':
 			case 'isNullOrEmpty':
+			case 'isNull':
+			case 'like':
 			case 'isNotNull':
 				return {
 					kind: 'boolean',
@@ -135,7 +137,15 @@ export class DbOperator<Op extends string> extends DbValue {
 			case '*':
 			case '-':
 			case '/':
-			case '%':
+			case '%': {
+				const kinds = this.operands.map((op) => (op as DbValue)?.type?.kind)
+				if (this.operator === '+' && kinds.includes('string')) {
+					return { kind: 'string' }
+				}
+				return {
+					kind: 'number',
+				}
+			}
 			case 'indexOf':
 			case 'length':
 				return {
