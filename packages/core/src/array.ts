@@ -22,114 +22,192 @@ export function stableKey(value: unknown): string {
 	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableKey(v)}`).join(',')}}`
 }
 
+export type ArrayOp<Input> =
+	| { kind: 'where'; predicate: (item: Input) => boolean }
+	| { kind: 'order'; orders: Ordering<Input>[] }
+	| { kind: 'skip'; n: number }
+	| { kind: 'take'; n: number }
+	| { kind: 'distinct' }
+
+function validateSkipTake(name: 'skip' | 'take', n: number): void {
+	if (!Number.isInteger(n) || n < 0) {
+		throw new Error(`${name}(n) requires a non-negative integer, got ${n}`)
+	}
+}
+
+function* whereStage<Input>(source: Iterable<Input>, predicate: (item: Input) => boolean): Generator<Input> {
+	for (const row of source) {
+		if (predicate(row)) {
+			yield row
+		}
+	}
+}
+
+function* skipStage<Input>(source: Iterable<Input>, n: number): Generator<Input> {
+	let skipped = 0
+	for (const row of source) {
+		if (skipped < n) {
+			skipped++
+			continue
+		}
+		yield row
+	}
+}
+
+function* takeStage<Input>(source: Iterable<Input>, n: number): Generator<Input> {
+	if (n <= 0) {
+		return
+	}
+	// Pull exactly min(n, available): check the cap before pulling so
+	// `where.take(1)` invokes the predicate once, not twice (no probe pull).
+	const it = source[Symbol.iterator]()
+	let taken = 0
+	while (taken < n) {
+		const next = it.next()
+		if (next.done) {
+			return
+		}
+		yield next.value
+		taken++
+	}
+}
+
+function* distinctStage<Input extends object>(source: Iterable<Input>): Generator<Input> {
+	const seen = new Set<string>()
+	for (const row of source) {
+		const k = stableKey(row)
+		if (seen.has(k)) {
+			continue
+		}
+		seen.add(k)
+		yield row
+	}
+}
+
+function* orderStage<Input>(source: Iterable<Input>, orders: Ordering<Input>[]): Generator<Input> {
+	const buffered = [...source]
+	buffered.sort((a, b) => compareBy(a, b, orders))
+	yield* buffered
+}
+
 /**
- * Array-specific implementation of QuerySource
+ * Array-specific implementation of QuerySource.
+ *
+ * Deferred pull-based pipeline: chaining builds lazy generator stages over
+ * the live root array reference (no work until a terminal pulls). Each op
+ * applies exactly once in call order. Re-enumerable: terminals re-pull from
+ * the root, so root mutations between materializations are visible.
  */
 export class ArraySubQuerySource<Input extends object> implements SubQuerySource<Input> {
 	constructor(
-		private source: Input[],
-		private orders: Ordering<Input>[] = [],
-		private skipCount = 0,
-		private takeCount: number | null = null,
-		private distinctFlag = false
+		private root: Iterable<Input>,
+		private ops: ArrayOp<Input>[] = []
 	) {}
 
-	private cloneWith(patch: {
-		source?: Input[]
-		orders?: Ordering<Input>[]
-		skipCount?: number
-		takeCount?: number | null
-		distinctFlag?: boolean
-	}): ArraySubQuerySource<Input> {
-		return new ArraySubQuerySource<Input>(
-			patch.source ?? this.source,
-			patch.orders ?? [...this.orders],
-			patch.skipCount ?? this.skipCount,
-			patch.takeCount ?? this.takeCount,
-			patch.distinctFlag ?? this.distinctFlag
-		)
+	private cloneWithOp(op: ArrayOp<Input>): ArraySubQuerySource<Input> {
+		return new ArraySubQuerySource<Input>(this.root, [...this.ops, op])
 	}
 
-	/** Apply ordering → skip → take → distinct, in that fixed order. */
-	private pipeline(rows: Input[]): Input[] {
-		let out = rows
-		if (this.orders.length > 0) {
-			out = [...out].sort((a, b) => compareBy(a, b, this.orders))
+	private execute(): Iterable<Input> {
+		let current: Iterable<Input> = this.root
+		for (const op of this.ops) {
+			const upstream = current
+			switch (op.kind) {
+				case 'where':
+					current = whereStage(upstream, op.predicate)
+					break
+				case 'skip':
+					current = skipStage(upstream, op.n)
+					break
+				case 'take':
+					current = takeStage(upstream, op.n)
+					break
+				case 'distinct':
+					current = distinctStage(upstream)
+					break
+				case 'order':
+					current = orderStage(upstream, op.orders)
+					break
+			}
 		}
-		if (this.skipCount > 0) {
-			out = out.slice(this.skipCount)
-		}
-		if (this.takeCount !== null) {
-			out = out.slice(0, this.takeCount)
-		}
-		if (this.distinctFlag) {
-			const seen = new Set<string>()
-			out = out.filter((row) => {
-				const k = stableKey(row)
-				if (seen.has(k)) {
-					return false
-				}
-				seen.add(k)
-				return true
-			})
-		}
-		return out
+		return current
 	}
 
-	/** Rows with the pending pipeline applied; the base for where/select. */
-	private realized(): Input[] {
-		return this.pipeline(this.source)
+	private rootLength(): number | null {
+		if (this.ops.length > 0) {
+			return null
+		}
+		if (Array.isArray(this.root)) {
+			return this.root.length
+		}
+		return null
 	}
 
 	where(predicate: (item: Input) => boolean): SubQuerySource<Input> {
-		return this.cloneWith({ source: this.realized().filter(predicate) })
+		return this.cloneWithOp({ kind: 'where', predicate })
 	}
 
 	select<Output extends object>(selector: (item: Input) => Output): SubQuerySource<Output> {
-		return new ArraySubQuerySource<Output>(this.realized().map(selector))
+		const upstream = this.execute()
+		function* mapped(): Generator<Output> {
+			for (const row of upstream) {
+				yield selector(row)
+			}
+		}
+		return new ArraySubQuerySource<Output>(mapped())
 	}
 
 	toArray(): Input[] {
-		return this.realized()
+		return [...this.execute()]
 	}
 
 	first(): Input | null {
-		return this.realized()[0] || null
+		for (const row of this.execute()) {
+			return row
+		}
+		return null
 	}
 
 	orderBy(selector: (item: Input) => any): SubQuerySource<Input> {
-		return this.cloneWith({ orders: [{ selector, direction: 'asc' }] })
+		const kept = this.ops.filter((op) => op.kind !== 'order')
+		return new ArraySubQuerySource<Input>(this.root, [...kept, { kind: 'order', orders: [{ selector, direction: 'asc' }] }])
 	}
 
 	orderByDescending(selector: (item: Input) => any): SubQuerySource<Input> {
-		return this.cloneWith({ orders: [{ selector, direction: 'desc' }] })
+		const kept = this.ops.filter((op) => op.kind !== 'order')
+		return new ArraySubQuerySource<Input>(this.root, [...kept, { kind: 'order', orders: [{ selector, direction: 'desc' }] }])
 	}
 
 	thenBy(selector: (item: Input) => any): SubQuerySource<Input> {
-		return this.cloneWith({ orders: [...this.orders, { selector, direction: 'asc' }] })
+		const last = this.ops[this.ops.length - 1]
+		if (last?.kind === 'order') {
+			const next: ArrayOp<Input> = { kind: 'order', orders: [...last.orders, { selector, direction: 'asc' }] }
+			return new ArraySubQuerySource<Input>(this.root, [...this.ops.slice(0, -1), next])
+		}
+		return this.cloneWithOp({ kind: 'order', orders: [{ selector, direction: 'asc' }] })
 	}
 
 	thenByDescending(selector: (item: Input) => any): SubQuerySource<Input> {
-		return this.cloneWith({ orders: [...this.orders, { selector, direction: 'desc' }] })
+		const last = this.ops[this.ops.length - 1]
+		if (last?.kind === 'order') {
+			const next: ArrayOp<Input> = { kind: 'order', orders: [...last.orders, { selector, direction: 'desc' }] }
+			return new ArraySubQuerySource<Input>(this.root, [...this.ops.slice(0, -1), next])
+		}
+		return this.cloneWithOp({ kind: 'order', orders: [{ selector, direction: 'desc' }] })
 	}
 
 	skip(n: number): SubQuerySource<Input> {
-		if (!Number.isInteger(n) || n < 0) {
-			throw new Error(`skip(n) requires a non-negative integer, got ${n}`)
-		}
-		return this.cloneWith({ skipCount: this.skipCount + n })
+		validateSkipTake('skip', n)
+		return this.cloneWithOp({ kind: 'skip', n })
 	}
 
 	take(n: number): SubQuerySource<Input> {
-		if (!Number.isInteger(n) || n < 0) {
-			throw new Error(`take(n) requires a non-negative integer, got ${n}`)
-		}
-		const next = this.takeCount === null ? n : Math.min(this.takeCount, n)
-		return this.cloneWith({ takeCount: next })
+		validateSkipTake('take', n)
+		return this.cloneWithOp({ kind: 'take', n })
 	}
 
 	distinct(): SubQuerySource<Input> {
-		return this.cloneWith({ distinctFlag: true })
+		return this.cloneWithOp({ kind: 'distinct' })
 	}
 
 	join<Inner extends object, Key, Result extends object>(
@@ -139,89 +217,117 @@ export class ArraySubQuerySource<Input extends object> implements SubQuerySource
 		result: (outer: Input, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
 	): SubQuerySource<Result> {
-		const outer = this.realized()
-		const innerRows = Array.isArray(inner) ? inner : inner.toArray()
-		const index = new Map<string, Inner[]>()
-		for (const row of innerRows) {
-			const k = stableKey(innerKey(row))
-			const group = index.get(k) ?? []
-			group.push(row)
-			index.set(k, group)
-		}
-		const out: Result[] = []
-		for (const o of outer) {
-			const matches = index.get(stableKey(outerKey(o))) ?? []
-			if (matches.length > 0) {
-				for (const m of matches) {
-					out.push(result(o, m))
+		const outer = this.execute()
+		function* joined(): Generator<Result> {
+			const innerRows = Array.isArray(inner) ? inner : inner.toArray()
+			const index = new Map<string, Inner[]>()
+			for (const row of innerRows) {
+				const k = stableKey(innerKey(row))
+				const group = index.get(k) ?? []
+				group.push(row)
+				index.set(k, group)
+			}
+			for (const o of outer) {
+				const matches = index.get(stableKey(outerKey(o))) ?? []
+				if (matches.length > 0) {
+					for (const m of matches) {
+						yield result(o, m)
+					}
+				} else if (mode === 'left') {
+					yield result(o, null)
 				}
-			} else if (mode === 'left') {
-				out.push(result(o, null))
 			}
 		}
-		return new ArraySubQuerySource<Result>(out)
+		return new ArraySubQuerySource<Result>(joined())
 	}
 
 	groupBy<Key extends LxValue, Result extends object>(
 		keySelector: (item: Input) => Key,
 		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result
 	): SubQuerySource<Result> {
-		// Structural keys: `Map` uses SameValueZero, so two equal-valued
-		// object keys would make two groups. Hash by stableKey instead.
-		const groups = new Map<string, { key: Key; items: Input[] }>()
-		for (const item of this.realized()) {
-			const key = keySelector(item)
-			const hash = stableKey(key)
-			const group = groups.get(hash) ?? { key, items: [] }
-			group.items.push(item)
-			groups.set(hash, group)
+		const upstream = this.execute()
+		function* grouped(): Generator<Result> {
+			// Structural keys: `Map` uses SameValueZero, so two equal-valued
+			// object keys would make two groups. Hash by stableKey instead.
+			const groups = new Map<string, { key: Key; items: Input[] }>()
+			for (const item of upstream) {
+				const key = keySelector(item)
+				const hash = stableKey(key)
+				const group = groups.get(hash) ?? { key, items: [] }
+				group.items.push(item)
+				groups.set(hash, group)
+			}
+			for (const { key, items } of groups.values()) {
+				yield resultSelector(key, new ArraySubQuerySource<Input>(items))
+			}
 		}
-
-		const results: Result[] = []
-		for (const { key, items } of groups.values()) {
-			results.push(resultSelector(key, new ArraySubQuerySource<Input>(items)))
-		}
-
-		return new ArraySubQuerySource<Result>(results)
+		return new ArraySubQuerySource<Result>(grouped())
 	}
 
 	defaultIfEmpty(defaultValue: Input): Input {
-		const rows = this.realized()
-		return rows.length === 0 ? defaultValue : rows[0]
+		for (const row of this.execute()) {
+			return row
+		}
+		return defaultValue
 	}
 
 	count(predicate?: (item: Input) => boolean): number {
-		const rows = this.realized()
-		return predicate ? rows.filter(predicate).length : rows.length
+		if (!predicate) {
+			const fast = this.rootLength()
+			if (fast !== null) {
+				return fast
+			}
+		}
+		let total = 0
+		for (const row of this.execute()) {
+			if (!predicate || predicate(row)) {
+				total++
+			}
+		}
+		return total
 	}
 
 	sum(selector: (item: Input) => number): number {
-		return this.realized().reduce((acc, item) => acc + selector(item), 0)
+		let total = 0
+		for (const row of this.execute()) {
+			total += selector(row)
+		}
+		return total
 	}
 
 	avg(selector: (item: Input) => number): number {
-		const rows = this.realized()
-		if (rows.length === 0) {
+		let total = 0
+		let n = 0
+		for (const row of this.execute()) {
+			total += selector(row)
+			n++
+		}
+		if (n === 0) {
 			return 0
 		}
-		const sum = rows.reduce((acc, item) => acc + selector(item), 0)
-		return sum / rows.length
+		return total / n
 	}
 
 	min(selector: (item: Input) => number): number {
-		const rows = this.realized()
-		if (rows.length === 0) {
-			return 0
+		let best: number | null = null
+		for (const row of this.execute()) {
+			const v = selector(row)
+			if (best === null || v < best) {
+				best = v
+			}
 		}
-		return Math.min(...rows.map(selector))
+		return best ?? 0
 	}
 
 	max(selector: (item: Input) => number): number {
-		const rows = this.realized()
-		if (rows.length === 0) {
-			return 0
+		let best: number | null = null
+		for (const row of this.execute()) {
+			const v = selector(row)
+			if (best === null || v > best) {
+				best = v
+			}
 		}
-		return Math.max(...rows.map(selector))
+		return best ?? 0
 	}
 }
 
