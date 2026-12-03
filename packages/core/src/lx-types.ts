@@ -37,7 +37,7 @@ export abstract class DbValue {
 }
 
 // TODO: finish and use type inference + checking
-export class DbObject<Input extends object> extends DbValue {
+export class DbObject<Input> extends DbValue {
 	constructor(public readonly properties: AnalyzedObject<Input>) {
 		super()
 	}
@@ -174,7 +174,7 @@ export class DbOperator<Op extends string> extends DbValue {
 		}
 	}
 }
-export type AnalyzedObject<Input extends object> = {
+export type AnalyzedObject<Input> = {
 	[K in keyof Input]: DbValue
 }
 

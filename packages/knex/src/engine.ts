@@ -14,19 +14,19 @@ import type { Knex } from 'knex'
 const booleanMarkers = { false: '\uEE10', true: '\uEE11' }
 const usedMarkers = { '\uEE10': false, '\uEE11': true }
 
-export async function postProcessKnexQuery<Output extends object>(output: Promise<Output[]>): Promise<Output[]> {
+export async function postProcessKnexQuery<Output>(output: Promise<Output[]>): Promise<Output[]> {
 	const results = await output
-	return results.map((row: Record<string, any>) => {
-		const convertedRow: any = {}
-		for (const [key, value] of Object.entries(row)) {
+	return results.map((row: Output) => {
+		if (row === null || typeof row !== 'object') return row
+		const convertedRow: Record<string, unknown> = {}
+		for (const [key, value] of Object.entries(row as Record<string, unknown>)) {
 			if (key.startsWith('_') && key.endsWith('_values')) {
-				// Handle grouped values
-				const originalKey = key.slice(1, -7) // Remove '_' prefix and '_values' suffix
-				convertedRow[originalKey] = value ? value.split(',') : []
+				const originalKey = key.slice(1, -7)
+				convertedRow[originalKey] = typeof value === 'string' && value ? (value as string).split(',') : []
 			} else if (key === '_count') {
-				convertedRow.count = Number.parseInt(value, 10)
+				convertedRow.count = Number.parseInt(value as string, 10)
 			} else {
-				convertedRow[key] = usedMarkers[value as keyof typeof usedMarkers] ?? value
+				convertedRow[key] = (usedMarkers as Record<string, unknown>)[value as string] ?? (value as unknown)
 			}
 		}
 		return convertedRow as Output
@@ -496,6 +496,8 @@ export interface KnexQueryState<Input> {
 	takeCount: number | null
 	distinctFlag: boolean
 	joinCount: number
+	/** Scalar `select(u => u.col)` projects a single `value` column unwrapped by `toArray()`. */
+	scalarMode?: boolean
 }
 
 /** Fresh state for a `from(table)` root (no paging/ordering/distinct/joins yet). */
@@ -510,6 +512,75 @@ export function initialKnexState<Input>(knex: Knex, tableName: string): KnexQuer
 		joinCount: 0,
 	}
 }
+export interface KnexGroupJoinSpec {
+	/** Outer table alias in the joined query. */
+	outerAlias: string
+	innerTable: string
+	innerAlias: string
+	outerKey: DbValue
+	innerKey: DbValue
+	keyColumn: string | null
+	keyExpr: SqlExpr
+	outerSelects: { alias: string; expr: DbValue | DbObject<unknown> }[]
+	aggregates: { alias: string; op: string; arg: DbValue | null; filters: DbValue[] }[]
+	mode: 'inner' | 'left'
+}
+
+/**
+ * `groupJoin(inner, outerKey, innerKey, result)` for Knex: one statement.
+ * `LEFT JOIN <inner> AS <alias> ON <outerKey> = <innerKey>`, `GROUP BY` the
+ * outer key expression, outer (non-grouped) columns via `MIN()` (constant
+ * within a group), and `g` items aggregates (`count/sum/avg/min/max`,
+ * incl. `items.where(..)` filters) via `COUNT(CASE...)`/`SUM(CASE...)`.
+ * Only the documented shape is supported; anything else throws explicitly.
+ */
+export function toKnexGroupJoin(spec: KnexGroupJoinSpec): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
+	return (query) => {
+		const scope: KnexScope = { outerAlias: spec.outerAlias, innerAlias: spec.innerAlias }
+		const outerKey = toKnexExpr(spec.outerKey, false, scope)
+		const innerKey = toKnexExpr(spec.innerKey, false, scope)
+		let next = query.joinRaw(`left join ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
+			spec.innerTable,
+			spec.innerAlias,
+			...outerKey.bindings,
+			...innerKey.bindings,
+		])
+		const parts: string[] = []
+		const bindings: unknown[] = []
+		// Group key first (also the GROUP BY target).
+		parts.push(`${spec.keyExpr.text} as ??`)
+		bindings.push(...spec.keyExpr.bindings, '__gj_key')
+		for (const { alias, expr } of spec.outerSelects) {
+			const inner = toKnexExpr(expr, false, scope)
+			parts.push(`MIN(${inner.text}) as ??`)
+			bindings.push(...inner.bindings, alias)
+		}
+		for (const { alias, op, arg, filters } of spec.aggregates) {
+			const filterExprs = filters.map((f) => toKnexExpr(f, true, scope))
+			const cond = filterExprs.length > 0 ? combineFilterConds(filterExprs) : null
+			if (op === '__count' && arg === null) {
+				const text = cond ? `COUNT(CASE WHEN ${cond.text} THEN 1 END)` : 'COUNT(*)'
+				parts.push(`${text} as ??`)
+				bindings.push(...(cond?.bindings ?? []), alias)
+				continue
+			}
+			if (arg === null) throw new Error(`Group aggregate '${op}' requires exactly one selector argument`)
+			const inner = toKnexExpr(arg, false, scope)
+			const target = cond ? `CASE WHEN ${cond.text} THEN ${inner.text} END` : inner.text
+			const sqlAgg = { __sum: 'SUM', __avg: 'AVG', __min: 'MIN', __max: 'MAX' }[op] ?? null
+			if (!sqlAgg) throw new Error(`Unsupported groupJoin aggregate '${op}'`)
+			parts.push(`${sqlAgg}(${target}) as ??`)
+			bindings.push(...(cond?.bindings ?? []), ...inner.bindings, alias)
+		}
+		const keyColumn = spec.keyColumn
+		const grouped =
+			keyColumn !== null
+				? next.groupBy(`${spec.outerAlias}.${keyColumn}`)
+				: next.groupByRaw(spec.keyExpr.text, spec.keyExpr.bindings as string[])
+		return grouped.select(knexRaw(grouped.client, parts.join(', '), bindings))
+	}
+}
+
 /* TODO: engines
 ✅ Databases that do support something equivalent
 
@@ -597,7 +668,7 @@ export function toKnexGroupBy<Input, Key, Result extends object>(
 }
 
 /** Lower one group-aggregate sentinel (`__count/sum/avg/min/max`) to SQL. */
-function lowerGroupAggregate(value: DbOperator<string>, alias: string): SqlExpr | null {
+export function lowerGroupAggregate(value: DbOperator<string>, alias: string): SqlExpr | null {
 	const op = value.operator
 	const sqlAgg: Record<string, string> = {
 		__count: 'COUNT',
@@ -696,4 +767,30 @@ function rebuildOperator(op: string, parts: SqlExpr[]): SqlExpr {
 		default:
 			throw new Error(`Unsupported key-derived groupBy expression operator '${op}'`)
 	}
+}
+
+/** Scalar projection: `select(u => u.age)` returns a single column (aliased `value`). */
+export function toKnexSelectScalar(selector: DbValue): (query: any) => any {
+  return (query) => {
+    const expr = selector.type.kind === 'boolean' ? booleanCase(toKnexExpr(selector)) : toKnexExpr(selector)
+    return query.select(knexRaw(query.client, `${expr.text} as ??`, [...expr.bindings, 'value']))
+  }
+}
+
+
+
+export interface KnexSetSpec {
+  kind: 'union' | 'unionAll' | 'intersect' | 'except'
+  left: Knex.QueryBuilder
+  right: Knex.QueryBuilder
+}
+
+/** Combine two builders with a SQL set operator (single statement). */
+export function toKnexSetOp(spec: KnexSetSpec): Knex.QueryBuilder {
+  const knex = spec.left.client
+  const op = spec.kind === 'union' ? 'union' : spec.kind === 'unionAll' ? 'unionAll' : spec.kind === 'intersect' ? 'intersect' : 'except'
+  // knex supports union/intersect/except chaining on the left builder.
+  const chained = (spec.left as any)[op](spec.right)
+  void knex
+  return chained as Knex.QueryBuilder
 }

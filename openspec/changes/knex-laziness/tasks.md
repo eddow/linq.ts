@@ -3,7 +3,7 @@
 ## 1. Deferred diagnostics (ship first, pins guarantees)
 
 - [ ] 1.1 Add `toSQL()/toQueryPlan()` returning parameterized SQL without executing and verify `executedQueries` stays empty in new diagnostics test
-- [ ] 1.2 Document per-operator statement budgets in `docs/prov-knex.md` and verify budget assertions added to existing parity tests
+- [ ] 1.2 Verify budget assertions added to existing parity tests
 
 ## 2. Streaming
 

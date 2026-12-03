@@ -239,11 +239,11 @@ describe('ArrayQuerySource', () => {
 			expect(result).to.deep.equal(users[0])
 		})
 
-		it('should return null for empty query', async () => {
-			const result = await from(users)
-				.where((u) => u.age > 100)
-				.first()
-			expect(result).to.be.null
+		it('should throw for empty query (firstOrDefault returns null)', async () => {
+			let err: unknown = null
+			try { await from(users).where((u) => u.age > 100).first() } catch (e) { err = e }
+			expect((err as Error)?.message).to.match(/no elements/)
+			expect(await from(users).where((u) => u.age > 100).firstOrDefault()).to.be.null
 		})
 
 		it('should return default value for empty query', async () => {

@@ -71,10 +71,12 @@ describe('First and defaultIfEmpty', () => {
 		expect(first?.name).to.equal('Alice')
 	})
 
-	it('should return null for empty query', async () => {
+	it('should throw for empty query (firstOrDefault returns null)', async () => {
 		const query = provider.from<User>('users').where((user) => user.age > 100)
-		const first = await query.first()
-		expect(first).to.be.null
+		let err: unknown = null
+		try { await query.first() } catch (e) { err = e }
+		expect((err as Error)?.message).to.match(/no elements/)
+		expect(await provider.from<User>('users').where((user) => user.age > 100).firstOrDefault()).to.be.null
 	})
 
 	it('should return default value for empty query', async () => {

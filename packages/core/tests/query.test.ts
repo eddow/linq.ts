@@ -95,12 +95,11 @@ describe('LINQ-style query system', () => {
 			})
 		})
 
-		it('should return null when no matches are found', async () => {
-			const result = await from(users)
-				.where((u) => u.age > 100)
-				.first()
-
-			expect(result).to.be.null
+		it('should throw when no matches are found (firstOrDefault returns null)', async () => {
+			let err: unknown = null
+			try { await from(users).where((u) => u.age > 100).first() } catch (e) { err = e }
+			expect((err as Error)?.message).to.match(/no elements/)
+			expect(await from(users).where((u) => u.age > 100).firstOrDefault()).to.be.null
 		})
 	})
 

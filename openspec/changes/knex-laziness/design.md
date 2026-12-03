@@ -13,7 +13,7 @@ See proposal.md. `KnexQueryState { query, tableName, orders, skipCount, takeCoun
 
 - (a) Streaming: implement `[Symbol.asyncIterator]` via `query.stream()` node stream wrapped as `AsyncGenerator` with `postProcessKnexQuery` row-mapping per chunk; `break` calls `stream.destroy()`. Keep `toArray` as drain-stream for uniformity. Alternative (pagination-by-take) rejected — misses concurrent mutations, N+1 statements.
 - (b) Subqueries: generalize state from `tableName:string` root to `root: { kind:'table',name } | { kind:'subquery', query, alias }`; join inner = `innerSource.state.query.clone().as(nextJoinAlias)` embedded via `joinRaw('... ?? as ?? ...', [rawSubquery, alias])` or `knex.from(subquery.as(alias))`. Scope becomes a stack `aliasPath[]`; `__outer.N` resolves against depth. `tableName` kept as display alias for root.
-- (c) Diagnostics: `toSQL()` = `state.query.toSQL()` post-processed (native `toSQL` already parameterized); `toQueryPlan()` returns single-element list today, multi-element once (b) nests CTEs. Statement-budget table lives in `docs/prov-knex.md`.
+- (c) Diagnostics: `toSQL()` = `state.query.toSQL()` post-processed (native `toSQL` already parameterized); `toQueryPlan()` returns single-element list today, multi-element once (b) nests CTEs.
 - Ship order: (c) → (a) → (b); (c) pins current single-statement guarantees before (a)/(b) risk them.
 
 ## Risks / Trade-offs
