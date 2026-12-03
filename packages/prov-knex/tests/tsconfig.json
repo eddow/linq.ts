@@ -1,9 +1,8 @@
 {
 	"extends": "../../../tsconfig.json",
 	"compilerOptions": {
-		"baseUrl": "../..",
 		"paths": {
-			"@linq.ts/core": ["core/src"]
+			"@linq.ts/core": ["../core/src"]
 		}
 	}
 }

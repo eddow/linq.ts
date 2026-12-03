@@ -7,14 +7,11 @@
 		"strict": true,
 		"skipLibCheck": true,
 		"forceConsistentCasingInFileNames": true,
-		"outDir": "dist",
-		"declaration": true,
-		"sourceMap": true,
+		"noEmit": true,
 		"types": ["mocha", "chai", "node"],
-		"baseUrl": ".",
 		"paths": {
-			"@linq.ts/*": ["packages/*/src"],
-			"knex": ["node_modules/knex"]
+			"@linq.ts/*": ["./packages/*/src"],
+			"knex": ["./node_modules/knex"]
 		}
 	},
 	"include": [

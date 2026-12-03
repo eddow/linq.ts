@@ -1,14 +1,7 @@
 import type { Expression, Identifier, PrivateIdentifier } from 'acorn'
-import {
-	DbObject,
-	type DbOperation,
-	DbOperator,
-	type DbValue,
-	GivenDbValue,
-	VariableDbValue,
-} from './lx-types'
+import { DbAtom, DbObject, DbOperator, type DbValue, DbVariable } from './lx-types'
 
-type BinaryOperator = keyof DbOperation
+type BinaryOperator = string
 type UnaryOperator = '!' | '-' | '+'
 type TernaryOperator = '?:'
 
@@ -32,10 +25,7 @@ type PredicateNode =
 	| { type: 'literal'; value: any }
 	| { type: 'identifier'; name: string }
 
-export function toDbValue(
-	node: PredicateNode,
-	variableMap: Record<string, DbValue<any>>
-): DbValue<any> {
+export function toDbValue(node: PredicateNode, variableMap: Record<string, DbValue>): DbValue {
 	switch (node.type) {
 		case 'binary': {
 			const left = toDbValue(node.left, variableMap)
@@ -54,29 +44,29 @@ export function toDbValue(
 		}
 		case 'call': {
 			const args = node.args.map((arg) => toDbValue(arg, variableMap))
-			return new DbOperator(node.name as keyof DbOperation, ...args)
+			return new DbOperator(node.name, ...args)
 		}
 		case 'object': {
-			const properties: Record<string, DbValue<any>> = {}
+			const properties: Record<string, DbValue> = {}
 			for (const { key, value } of node.properties) {
 				properties[key] = toDbValue(value, variableMap)
 			}
 			return new DbObject(properties)
 		}
 		case 'member': {
-			return new VariableDbValue(node.property, variableMap)
+			return new DbVariable(node.property, variableMap)
 		}
 		case 'literal': {
-			return new GivenDbValue(node.value)
+			return new DbAtom(node.value)
 		}
 		case 'identifier': {
-			return new VariableDbValue(node.name, variableMap)
+			return new DbVariable(node.name, variableMap)
 		}
 	}
 	throw new Error(`Unsupported node type: ${(node as any).type}`)
 }
 
-const jsOperators: Record<string, undefined | keyof DbOperation> = {
+const jsOperators: Record<string, undefined | string> = {
 	'==': '=',
 	'!=': '!=',
 	'===': '=',
@@ -85,12 +75,12 @@ const jsOperators: Record<string, undefined | keyof DbOperation> = {
 
 export function parseExpression(
 	expr: Expression | PrivateIdentifier,
-	variableMap: Record<string, DbValue<any>> = {}
+	variableMap: Record<string, DbValue> = {}
 ): PredicateNode {
 	if (expr.type === 'Identifier') {
 		const name = expr.name
 		if (name in variableMap) {
-			return { type: 'member', property: (variableMap[name] as VariableDbValue<any>).name }
+			return { type: 'member', property: (variableMap[name] as DbVariable).name }
 		}
 		return { type: 'identifier', name }
 	}

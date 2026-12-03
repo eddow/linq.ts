@@ -14,8 +14,8 @@ import {
 import type { Knex } from 'knex'
 
 // Private Use Area characters boolean markers
-const booleanMarkers = { true: '\uEE10', false: '\uEE11' }
-const usedMarkers = { '\uEE10': true, '\uEE11': false }
+const booleanMarkers = { false: '\uEE10', true: '\uEE11' }
+const usedMarkers = { '\uEE10': false, '\uEE11': true }
 
 export async function postProcessKnexQuery<Output extends { [K in keyof Output]: LxValue }>(
 	output: Promise<Output[]>
