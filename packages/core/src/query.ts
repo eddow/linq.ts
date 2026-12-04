@@ -23,6 +23,20 @@ export function validateIndexArg(name: string, n: number): void {
 		throw new Error(`${name}(n) requires a non-negative integer, got ${n}`)
 	}
 }
+/** JSON with sorted keys: `{b:1,a:2}` and `{a:2,b:1}` hash identically. */
+export function stableKey(value: unknown): string {
+	if (value === null || typeof value !== 'object') {
+		return JSON.stringify(value) ?? 'undefined'
+	}
+	if (Array.isArray(value)) {
+		return `[${value.map(stableKey).join(',')}]`
+	}
+	const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+		a < b ? -1 : a > b ? 1 : 0
+	)
+	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableKey(v)}`).join(',')}}`
+}
+
 /** Element accessors mirror C#: throwing variants vs OrDefault (dft ?? null). */
 export interface QuerySource<Input> {
 	where(predicate: (item: Input) => boolean): QuerySource<Input>
@@ -57,19 +71,25 @@ export interface QuerySource<Input> {
 	union(other: QuerySource<Input> | Input[]): QuerySource<Input>
 	unionBy<Key>(
 		other: QuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): QuerySource<Input>
 	intersect(other: QuerySource<Input> | Input[]): QuerySource<Input>
 	intersectBy<Key>(
 		other: QuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): QuerySource<Input>
 	except(other: QuerySource<Input> | Input[]): QuerySource<Input>
 	exceptBy<Key>(
 		other: QuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): QuerySource<Input>
-	distinctBy<Key>(keySelector: (item: Input) => Key): QuerySource<Input>
+	distinctBy<Key>(
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
+	): QuerySource<Input>
 	reverse(): QuerySource<Input>
 	append(item: Input): QuerySource<Input>
 	prepend(item: Input): QuerySource<Input>
@@ -107,18 +127,36 @@ export interface QuerySource<Input> {
 	): QuerySource<Result>
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (item: Input) => Key,
-		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result
+		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result,
+		comparer?: (a: Key, b: Key) => boolean
 	): QuerySource<Result>
 	aggregateBy<Key, Acc>(
 		keySelector: (item: Input) => Key,
 		seed: Acc,
-		func: (acc: Acc, item: Input) => Acc
+		func: (acc: Acc, item: Input) => Acc,
+		comparer?: (a: Key, b: Key) => boolean
 	): QuerySource<{ key: Key; value: Acc }>
-	defaultIfEmpty(dft: Input): Promise<Input>
+	defaultIfEmpty(dft?: Input): QuerySource<Input>
+	order(): QuerySource<Input>
+	orderDescending(): QuerySource<Input>
+	countBy<Key>(keySelector: (item: Input) => Key): QuerySource<{ key: Key; count: number }>
+	toDictionary<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Promise<Map<Key, Element>>
+	toLookup<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Promise<Map<Key, Element[]>>
+	toHashSet(): Promise<Set<Input>>
+	toList(): Promise<Input[]>
+	cast<Output>(fn: (item: Input) => Output): QuerySource<Output>
+	ofType<Output extends Input>(guard: (item: Input) => item is Output): QuerySource<Output>
 	count(predicate?: (item: Input) => boolean): Promise<number>
 	longCount(predicate?: (item: Input) => boolean): Promise<number>
 	sum(selector?: (item: Input) => number): Promise<number>
 	avg(selector?: (item: Input) => number): Promise<number>
+	average(selector?: (item: Input) => number): Promise<number>
 	min(selector?: (item: Input) => number): Promise<number>
 	max(selector?: (item: Input) => number): Promise<number>
 	minBy<Key>(keySelector: (item: Input) => Key): Promise<Input | null>
@@ -151,19 +189,25 @@ export interface SubQuerySource<Input> {
 	union(other: SubQuerySource<Input> | Input[]): SubQuerySource<Input>
 	unionBy<Key>(
 		other: SubQuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<Input>
 	intersect(other: SubQuerySource<Input> | Input[]): SubQuerySource<Input>
 	intersectBy<Key>(
 		other: SubQuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<Input>
 	except(other: SubQuerySource<Input> | Input[]): SubQuerySource<Input>
 	exceptBy<Key>(
 		other: SubQuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<Input>
-	distinctBy<Key>(keySelector: (item: Input) => Key): SubQuerySource<Input>
+	distinctBy<Key>(
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
+	): SubQuerySource<Input>
 	reverse(): SubQuerySource<Input>
 	append(item: Input): SubQuerySource<Input>
 	prepend(item: Input): SubQuerySource<Input>
@@ -201,18 +245,36 @@ export interface SubQuerySource<Input> {
 	): SubQuerySource<Result>
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (item: Input) => Key,
-		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result
+		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<Result>
 	aggregateBy<Key, Acc>(
 		keySelector: (item: Input) => Key,
 		seed: Acc,
-		func: (acc: Acc, item: Input) => Acc
+		func: (acc: Acc, item: Input) => Acc,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<{ key: Key; value: Acc }>
-	defaultIfEmpty(dft: Input): Input
+	defaultIfEmpty(dft?: Input): SubQuerySource<Input>
+	order(): SubQuerySource<Input>
+	orderDescending(): SubQuerySource<Input>
+	countBy<Key>(keySelector: (item: Input) => Key): SubQuerySource<{ key: Key; count: number }>
+	toDictionary<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Map<Key, Element>
+	toLookup<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Map<Key, Element[]>
+	toHashSet(): Set<Input>
+	toList(): Input[]
+	cast<Output>(fn: (item: Input) => Output): SubQuerySource<Output>
+	ofType<Output extends Input>(guard: (item: Input) => item is Output): SubQuerySource<Output>
 	count(predicate?: (item: Input) => boolean): number
 	longCount(predicate?: (item: Input) => boolean): number
 	sum(selector?: (item: Input) => number): number
 	avg(selector?: (item: Input) => number): number
+	average(selector?: (item: Input) => number): number
 	min(selector?: (item: Input) => number): number
 	max(selector?: (item: Input) => number): number
 	minBy<Key>(keySelector: (item: Input) => Key): Input | null
@@ -304,24 +366,33 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 	abstract sequenceEqual(other: QuerySource<Input> | Input[]): Promise<boolean>
 	abstract concat(other: QuerySource<Input> | Input[]): QuerySource<Input>
 	abstract union(other: QuerySource<Input> | Input[]): QuerySource<Input>
-	unionBy<Key>(_other: QuerySource<Input> | Input[], _k: (item: Input) => Key): QuerySource<Input> {
+	unionBy<Key>(
+		_other: QuerySource<Input> | Input[],
+		_k: (item: Input) => Key,
+		_c?: (a: Key, b: Key) => boolean
+	): QuerySource<Input> {
 		throw new Error('unionBy must be implemented by the provider')
 	}
 	abstract intersect(other: QuerySource<Input> | Input[]): QuerySource<Input>
 	intersectBy<Key>(
 		_other: QuerySource<Input> | Input[],
-		_k: (item: Input) => Key
+		_k: (item: Input) => Key,
+		_c?: (a: Key, b: Key) => boolean
 	): QuerySource<Input> {
 		throw new Error('intersectBy must be implemented by the provider')
 	}
 	abstract except(other: QuerySource<Input> | Input[]): QuerySource<Input>
 	exceptBy<Key>(
 		_other: QuerySource<Input> | Input[],
-		_k: (item: Input) => Key
+		_k: (item: Input) => Key,
+		_c?: (a: Key, b: Key) => boolean
 	): QuerySource<Input> {
 		throw new Error('exceptBy must be implemented by the provider')
 	}
-	distinctBy<Key>(_k: (item: Input) => Key): QuerySource<Input> {
+	distinctBy<Key>(
+		_k: (item: Input) => Key,
+		_c?: (a: Key, b: Key) => boolean
+	): QuerySource<Input> {
 		throw new Error('distinctBy must be implemented by the provider')
 	}
 	reverse(): QuerySource<Input> {
@@ -402,13 +473,72 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 	aggregateBy<Key, Acc>(
 		_k: (item: Input) => Key,
 		_s: Acc,
-		_f: (acc: Acc, item: Input) => Acc
+		_f: (acc: Acc, item: Input) => Acc,
+		_c?: (a: Key, b: Key) => boolean
 	): QuerySource<{ key: Key; value: Acc }> {
 		throw new Error('aggregateBy must be implemented by the provider')
 	}
-	async defaultIfEmpty(dft: Input): Promise<Input> {
-		const got = await this.firstOrDefault(null, dft)
-		return got ?? dft
+	defaultIfEmpty(_dft?: Input): QuerySource<Input> {
+		throw new Error('defaultIfEmpty must be implemented by the provider')
+	}
+	order(): QuerySource<Input> {
+		return this.orderByInternal((x) => x as unknown as any, 'asc')
+	}
+	orderDescending(): QuerySource<Input> {
+		return this.orderByInternal((x) => x as unknown as any, 'desc')
+	}
+	countBy<Key>(keySelector: (item: Input) => Key): QuerySource<{ key: Key; count: number }> {
+		return this.groupBy(keySelector as (item: Input) => LxValue, (key, g) => ({
+			key: key as unknown as Key,
+			count: g.count(),
+		})) as unknown as QuerySource<{ key: Key; count: number }>
+	}
+	async toDictionary<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Promise<Map<Key, Element>> {
+		const rows = await this.toArray()
+		const out = new Map<Key, Element>()
+		for (const row of rows) out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as Element)
+		return out
+	}
+	async toLookup<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Promise<Map<Key, Element[]>> {
+		const rows = await this.toArray()
+		const out = new Map<Key, Element[]>()
+		for (const row of rows) {
+			const k = keySelector(row)
+			const v = (elementSelector ? elementSelector(row) : row) as Element
+			const g = out.get(k)
+			if (g) g.push(v)
+			else out.set(k, [v])
+		}
+		return out
+	}
+	async toHashSet(): Promise<Set<Input>> {
+		const seen = new Set<string>()
+		const out = new Set<Input>()
+		for (const row of await this.toArray()) {
+			const k = stableKey(row)
+			if (seen.has(k)) continue
+			seen.add(k)
+			out.add(row)
+		}
+		return out
+	}
+	async toList(): Promise<Input[]> {
+		return this.toArray()
+	}
+	cast<Output>(fn: (item: Input) => Output): QuerySource<Output> {
+		return this.select(fn)
+	}
+	ofType<Output extends Input>(guard: (item: Input) => item is Output): QuerySource<Output> {
+		return this.where(guard as (item: Input) => boolean) as unknown as QuerySource<Output>
+	}
+	average(selector?: (item: Input) => number): Promise<number> {
+		return this.avg(selector)
 	}
 	abstract count(predicate?: (item: Input) => boolean): Promise<number>
 	longCount(predicate?: (item: Input) => boolean): Promise<number> {

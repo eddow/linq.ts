@@ -14,7 +14,19 @@ The system SHALL provide `count(pred?)` returning the number of rows (optionally
 - **THEN** results are `2` and `1` on both providers; Knex uses one `COUNT(*)` statement.
 
 ### Requirement: Sum avg min max over selectors
-The system SHALL provide `sum/avg/min/max(selector)` folding the selector values; over an empty sequence `sum` returns `0` and `avg/min/max` return `0` (current Array behavior, recorded as specified pending C# throw-parity in interface-parity).
+The system SHALL provide `average(selector?)` as an alias of `avg(selector?)`; `min/max/average` over an empty sequence SHALL throw `InvalidOperationException` (matching .NET), while `sum` returns `0` and `count` returns `0`.
+
+#### Scenario: Average alias matches avg
+- **WHEN** running `from(users).average(u => u.age)` and `from(users).avg(u => u.age)` over 2 users
+- **THEN** both return the identical mean on both providers; Knex selects `AVG(<expr>)`.
+
+#### Scenario: Empty min/max/average throw
+- **WHEN** running `from(users).where(u => u.age > 100).min(u => u.age)` (and `max`/`average`)
+- **THEN** both providers throw `InvalidOperationException` naming the operator.
+
+#### Scenario: Empty sum/count stay zero
+- **WHEN** running `sum` and `count` over the same empty query
+- **THEN** both providers return `0`.
 
 #### Scenario: Salary statistics
 - **WHEN** running `sum(u => u.salary)`, `avg(u => u.age)`, `min(u => u.age)`, `max(u => u.age)` over staff
@@ -23,3 +35,10 @@ The system SHALL provide `sum/avg/min/max(selector)` folding the selector values
 #### Scenario: Aggregates respect the paginated window
 - **WHEN** running `from(users).orderBy(u => u.age).skip(1).sum(u => u.age)` and `.count()`
 - **THEN** Array and Knex aggregate the window rows only (Knex via subquery when skip/take set), returning `30` and `1` for the 2-user fixture.
+
+### Requirement: CountBy grouped-count shortcut
+The system SHALL provide `countBy(keySelector)` returning `QuerySource<{ key: Key; count: number }>` with one row per distinct key, equivalent to `groupBy(k,(k,g)=>({key:k,count:g.count()}))`.
+
+#### Scenario: Department headcount
+- **WHEN** running `from(users).countBy(u => u.department)` over HR,HR,Eng
+- **THEN** the result is `[{key:'HR',count:2},{key:'Eng',count:1}]` (order unspecified) on both providers; Knex emits one `GROUP BY + COUNT(*)`.

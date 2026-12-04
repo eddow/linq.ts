@@ -91,7 +91,7 @@ describe('First and defaultIfEmpty', () => {
 	it('should return default value for empty query', async () => {
 		const query = provider.from<User>('users').where((user) => user.age > 100)
 		const defaultUser: User = { id: 0, name: 'Default', age: 0, department: 'None' }
-		const result = await query.defaultIfEmpty(defaultUser)
-		expect(result).to.deep.equal(defaultUser)
+		const result = await query.defaultIfEmpty(defaultUser).toArray()
+		expect(result).to.deep.equal([defaultUser])
 	})
 })

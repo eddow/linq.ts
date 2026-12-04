@@ -21,8 +21,20 @@ The system SHALL provide `first()` returning the first row of the composed query
 - **THEN** results are the David row and `null` respectively on both providers; Knex uses a single `LIMIT 1` statement for the empty case.
 
 ### Requirement: DefaultIfEmpty fallback
-The system SHALL provide `defaultIfEmpty(dft)` returning the first row or `dft` when the query is empty.
+The system SHALL provide `defaultIfEmpty(dft?)` returning a `QuerySource<Input>` / `SubQuerySource<Input>` that yields the source rows unchanged when non-empty, otherwise yields `[dft]` if provided or `[]` when omitted.
+
+#### Scenario: Non-empty passes through
+- **WHEN** running `from([1,2]).defaultIfEmpty(99).toArray()`
+- **THEN** the result is `[1,2]` on both providers.
+
+#### Scenario: Empty yields default then chains
+- **WHEN** running `from(users).where(u => u.age > 100).defaultIfEmpty(fallback).select(u => u.name).toArray()`
+- **THEN** the result is `[fallback.name]` on both providers; Knex uses a `LIMIT 1` probe then returns `[dft]` without running the full query.
+
+#### Scenario: Empty without default stays empty
+- **WHEN** running `from(users).where(u => u.age > 100).defaultIfEmpty().toArray()`
+- **THEN** the result is `[]` on both providers.
 
 #### Scenario: Fallback for empty query
 - **WHEN** running `from(users).where(u => u.age > 100).defaultIfEmpty(fallbackUser)`
-- **THEN** both providers return `fallbackUser` unchanged.
+- **THEN** the chainable form returns `[fallbackUser]` from `.toArray()` on both providers (legacy scalar `await q.defaultIfEmpty(x)` migrates to `await q.defaultIfEmpty(x).first()`).

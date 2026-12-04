@@ -7,25 +7,14 @@ import {
 	type QueryProvider,
 	type QuerySource,
 	type SubQuerySource,
+	stableKey,
 	throwEmpty,
 	throwMoreThanOne,
 	throwOutOfRange,
 	validateIndexArg,
 } from './query'
 
-/** JSON with sorted keys: `{b:1,a:2}` and `{a:2,b:1}` hash identically. */
-export function stableKey(value: unknown): string {
-	if (value === null || typeof value !== 'object') {
-		return JSON.stringify(value) ?? 'undefined'
-	}
-	if (Array.isArray(value)) {
-		return `[${value.map(stableKey).join(',')}]`
-	}
-	const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-		a < b ? -1 : a > b ? 1 : 0
-	)
-	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableKey(v)}`).join(',')}}`
-}
+export { stableKey } from './query'
 
 export type ArrayOp<Input> =
 	| { kind: 'where'; predicate: (item: Input) => boolean }
@@ -34,7 +23,7 @@ export type ArrayOp<Input> =
 	| { kind: 'skip'; n: number }
 	| { kind: 'take'; n: number }
 	| { kind: 'distinct' }
-	| { kind: 'distinctBy'; key: (item: Input) => unknown }
+	| { kind: 'distinctBy'; key: (item: Input) => unknown; comparer?: (a: any, b: any) => boolean }
 	| { kind: 'skipWhile'; predicate: (item: Input) => boolean }
 	| { kind: 'takeWhile'; predicate: (item: Input) => boolean }
 	| { kind: 'reverse' }
@@ -44,6 +33,7 @@ export type ArrayOp<Input> =
 	| { kind: 'takeLast'; n: number }
 	| { kind: 'concatAfter'; other: Iterable<Input> }
 	| { kind: 'mapIndexed'; selector: (item: Input, index: number) => unknown }
+	| { kind: 'defaultIfEmpty'; dft?: Input; hasDefault: boolean }
 
 function validateSkipTake(name: 'skip' | 'take', n: number): void {
 	if (!Number.isInteger(n) || n < 0) {
@@ -131,17 +121,46 @@ function* mapIndexedStage<Input, Output>(
 	}
 }
 
+export function keyEquals<Key>(comparer: ((a: Key, b: Key) => boolean) | undefined): (a: Key, b: Key) => boolean {
+	if (comparer) return comparer
+	return (a, b) => stableKey(a) === stableKey(b)
+}
+
 function* distinctByStage<Input>(
 	source: Iterable<Input>,
-	key: (item: Input) => unknown
+	key: (item: Input) => unknown,
+	comparer?: (a: any, b: any) => boolean
 ): Generator<Input> {
-	const seen = new Set<string>()
+	if (!comparer) {
+		const seen = new Set<string>()
+		for (const row of source) {
+			const k = stableKey(key(row))
+			if (seen.has(k)) continue
+			seen.add(k)
+			yield row
+		}
+		return
+	}
+	const seenKeys: unknown[] = []
 	for (const row of source) {
-		const k = stableKey(key(row))
-		if (seen.has(k)) continue
-		seen.add(k)
+		const k = key(row)
+		if (seenKeys.some((s) => comparer(s, k))) continue
+		seenKeys.push(k)
 		yield row
 	}
+}
+
+function* defaultIfEmptyStage<Input>(
+	source: Iterable<Input>,
+	dft: Input | undefined,
+	hasDefault: boolean
+): Generator<Input> {
+	let empty = true
+	for (const row of source) {
+		empty = false
+		yield row
+	}
+	if (empty && hasDefault) yield dft as Input
 }
 
 function* skipWhileStage<Input>(
@@ -235,7 +254,10 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 					current = whereIndexedStage(upstream, op.predicate)
 					break
 				case 'distinctBy':
-					current = distinctByStage(upstream, op.key)
+					current = distinctByStage(upstream, op.key, op.comparer)
+					break
+				case 'defaultIfEmpty':
+					current = defaultIfEmptyStage(upstream, op.dft, op.hasDefault)
 					break
 				case 'skipWhile':
 					current = skipWhileStage(upstream, op.predicate)
@@ -399,17 +421,21 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 	}
 	unionBy<Key>(
 		other: SubQuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<Input> {
-		const seen = new Set<string>()
+		const eq = keyEquals(comparer)
+		const seenKeys: Key[] = []
+		const seenRows = new Set<string>()
 		const out: Input[] = []
-		for (const row of [...this.execute(), ...this.materializeOthers(other)]) {
-			const k = stableKey(keySelector(row))
-			if (!seen.has(k)) {
-				seen.add(k)
-				out.push(row)
-			}
+		const push = (row: Input) => {
+			const k = keySelector(row)
+			if (comparer ? seenKeys.some((s) => eq(s, k)) : seenRows.has(stableKey(k))) return
+			if (comparer) seenKeys.push(k)
+			else seenRows.add(stableKey(k))
+			out.push(row)
 		}
+		for (const row of [...this.execute(), ...this.materializeOthers(other)]) push(row)
 		return new ArraySubQuerySource<Input>(out)
 	}
 	intersect(other: SubQuerySource<Input> | Input[]): SubQuerySource<Input> {
@@ -427,15 +453,21 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 	}
 	intersectBy<Key>(
 		other: SubQuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<Input> {
-		const b = new Set(this.materializeOthers(other).map((r) => stableKey(keySelector(r))))
+		const others = this.materializeOthers(other).map((r) => keySelector(r))
+		const eq = keyEquals(comparer)
+		const seenKeys: Key[] = []
 		const seen = new Set<string>()
 		const out: Input[] = []
 		for (const row of this.execute()) {
-			const k = stableKey(keySelector(row))
-			if (b.has(k) && !seen.has(k)) {
-				seen.add(k)
+			const k = keySelector(row)
+			const hit = comparer ? others.some((o) => eq(o, k)) : others.some((o) => stableKey(o) === stableKey(k))
+			const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
+			if (hit && !dup) {
+				if (comparer) seenKeys.push(k)
+				else seen.add(stableKey(k))
 				out.push(row)
 			}
 		}
@@ -456,22 +488,35 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 	}
 	exceptBy<Key>(
 		other: SubQuerySource<Input> | Input[],
-		keySelector: (item: Input) => Key
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<Input> {
-		const b = new Set(this.materializeOthers(other).map((r) => stableKey(keySelector(r))))
+		const others = this.materializeOthers(other).map((r) => keySelector(r))
+		const eq = keyEquals(comparer)
+		const seenKeys: Key[] = []
 		const seen = new Set<string>()
 		const out: Input[] = []
 		for (const row of this.execute()) {
-			const k = stableKey(keySelector(row))
-			if (!b.has(k) && !seen.has(k)) {
-				seen.add(k)
+			const k = keySelector(row)
+			const hit = comparer ? others.some((o) => eq(o, k)) : others.some((o) => stableKey(o) === stableKey(k))
+			const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
+			if (!hit && !dup) {
+				if (comparer) seenKeys.push(k)
+				else seen.add(stableKey(k))
 				out.push(row)
 			}
 		}
 		return new ArraySubQuerySource<Input>(out)
 	}
-	distinctBy<Key>(keySelector: (item: Input) => Key): SubQuerySource<Input> {
-		return this.cloneWithOp({ kind: 'distinctBy', key: keySelector as (item: Input) => unknown })
+	distinctBy<Key>(
+		keySelector: (item: Input) => Key,
+		comparer?: (a: Key, b: Key) => boolean
+	): SubQuerySource<Input> {
+		return this.cloneWithOp({
+			kind: 'distinctBy',
+			key: keySelector as (item: Input) => unknown,
+			comparer: comparer as ((a: any, b: any) => boolean) | undefined,
+		})
 	}
 	reverse(): SubQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'reverse' })
@@ -631,43 +676,122 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (item: Input) => Key,
-		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result
+		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<Result> {
 		const upstream = this.execute()
 		function* grouped(): Generator<Result> {
-			const groups = new Map<string, { key: Key; items: Input[] }>()
+			if (!comparer) {
+				const groups = new Map<string, { key: Key; items: Input[] }>()
+				for (const item of upstream) {
+					const key = keySelector(item)
+					const g = groups.get(stableKey(key)) ?? { key, items: [] as Input[] }
+					g.items.push(item)
+					groups.set(stableKey(key), g)
+				}
+				for (const { key, items } of groups.values())
+					yield resultSelector(key, new ArraySubQuerySource<Input>(items))
+				return
+			}
+			const groups: { key: Key; items: Input[] }[] = []
 			for (const item of upstream) {
 				const key = keySelector(item)
-				const h = stableKey(key)
-				const g = groups.get(h) ?? { key, items: [] }
-				g.items.push(item)
-				groups.set(h, g)
+				const g = groups.find((x) => (comparer as (a: Key, b: Key) => boolean)(x.key, key))
+				if (g) g.items.push(item)
+				else groups.push({ key, items: [item] })
 			}
-			for (const { key, items } of groups.values())
-				yield resultSelector(key, new ArraySubQuerySource<Input>(items))
+			for (const { key, items } of groups) yield resultSelector(key, new ArraySubQuerySource<Input>(items))
 		}
 		return new ArraySubQuerySource<Result>(grouped())
 	}
 	aggregateBy<Key, Acc>(
 		keySelector: (item: Input) => Key,
 		seed: Acc,
-		func: (acc: Acc, item: Input) => Acc
+		func: (acc: Acc, item: Input) => Acc,
+		comparer?: (a: Key, b: Key) => boolean
 	): SubQuerySource<{ key: Key; value: Acc }> {
-		const groups = new Map<string, { key: Key; acc: Acc }>()
+		if (!comparer) {
+			const groups = new Map<string, { key: Key; acc: Acc }>()
+			for (const row of this.execute()) {
+				const key = keySelector(row)
+				const h = stableKey(key)
+				const g = groups.get(h)
+				if (g) g.acc = func(g.acc, row)
+				else groups.set(h, { key, acc: func(structuredCloneSafe(seed), row) })
+			}
+			return new ArraySubQuerySource<{ key: Key; value: Acc }>(
+				[...groups.values()].map((g) => ({ key: g.key, value: g.acc }))
+			)
+		}
+		const groups: { key: Key; acc: Acc }[] = []
 		for (const row of this.execute()) {
 			const key = keySelector(row)
-			const h = stableKey(key)
-			const g = groups.get(h)
+			const g = groups.find((x) => (comparer as (a: Key, b: Key) => boolean)(x.key, key))
 			if (g) g.acc = func(g.acc, row)
-			else groups.set(h, { key, acc: func(structuredCloneSafe(seed), row) })
+			else groups.push({ key, acc: func(structuredCloneSafe(seed), row) })
 		}
-		return new ArraySubQuerySource<{ key: Key; value: Acc }>(
-			[...groups.values()].map((g) => ({ key: g.key, value: g.acc }))
-		)
+		return new ArraySubQuerySource<{ key: Key; value: Acc }>(groups.map((g) => ({ key: g.key, value: g.acc })))
 	}
-	defaultIfEmpty(defaultValue: Input): Input {
-		for (const row of this.execute()) return row
-		return defaultValue
+	defaultIfEmpty(dft?: Input): SubQuerySource<Input> {
+		return this.cloneWithOp({ kind: 'defaultIfEmpty', dft, hasDefault: dft !== undefined })
+	}
+	order(): SubQuerySource<Input> {
+		return this.orderBy((x) => x as unknown as any)
+	}
+	orderDescending(): SubQuerySource<Input> {
+		return this.orderByDescending((x) => x as unknown as any)
+	}
+	countBy<Key>(keySelector: (item: Input) => Key): SubQuerySource<{ key: Key; count: number }> {
+		return this.groupBy(keySelector as (item: Input) => LxValue, (key, g) => ({
+			key: key as unknown as Key,
+			count: g.count(),
+		})) as unknown as SubQuerySource<{ key: Key; count: number }>
+	}
+	toDictionary<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Map<Key, Element> {
+		const out = new Map<Key, Element>()
+		for (const row of this.execute())
+			out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as unknown as Element)
+		return out
+	}
+	toLookup<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Map<Key, Element[]> {
+		const out = new Map<Key, Element[]>()
+		for (const row of this.execute()) {
+			const k = keySelector(row)
+			const v = (elementSelector ? elementSelector(row) : row) as unknown as Element
+			const g = out.get(k)
+			if (g) g.push(v)
+			else out.set(k, [v])
+		}
+		return out
+	}
+	toHashSet(): Set<Input> {
+		const seen = new Set<string>()
+		const out = new Set<Input>()
+		for (const row of this.execute()) {
+			const k = stableKey(row)
+			if (seen.has(k)) continue
+			seen.add(k)
+			out.add(row)
+		}
+		return out
+	}
+	toList(): Input[] {
+		return this.toArray()
+	}
+	cast<Output>(fn: (item: Input) => Output): SubQuerySource<Output> {
+		return this.select(fn)
+	}
+	ofType<Output extends Input>(guard: (item: Input) => item is Output): SubQuerySource<Output> {
+		return this.where(guard as (item: Input) => boolean) as unknown as SubQuerySource<Output>
+	}
+	average(selector?: (item: Input) => number): number {
+		return this.avg(selector)
 	}
 	private rootLength(): number | null {
 		if (this.ops.length > 0) return null
@@ -703,13 +827,15 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 				total += row as unknown as number
 				n++
 			}
-			return n === 0 ? 0 : total / n
+			if (n === 0) throwEmpty('avg')
+			return total / n
 		}
 		for (const row of this.execute()) {
 			total += selector(row)
 			n++
 		}
-		return n === 0 ? 0 : total / n
+		if (n === 0) throwEmpty('avg')
+		return total / n
 	}
 	min(selector?: (item: Input) => number): number {
 		let best: number | null = null
@@ -718,13 +844,15 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 				const v = row as unknown as number
 				if (best === null || v < best) best = v
 			}
-			return best ?? 0
+			if (best === null) throwEmpty('min')
+			return best
 		}
 		for (const row of this.execute()) {
 			const v = selector(row)
 			if (best === null || v < best) best = v
 		}
-		return best ?? 0
+		if (best === null) throwEmpty('min')
+		return best
 	}
 	max(selector?: (item: Input) => number): number {
 		let best: number | null = null
@@ -733,13 +861,15 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 				const v = row as unknown as number
 				if (best === null || v > best) best = v
 			}
-			return best ?? 0
+			if (best === null) throwEmpty('max')
+			return best
 		}
 		for (const row of this.execute()) {
 			const v = selector(row)
 			if (best === null || v > best) best = v
 		}
-		return best ?? 0
+		if (best === null) throwEmpty('max')
+		return best
 	}
 	minBy<Key>(keySelector: (item: Input) => Key): Input | null {
 		let best: Input | null = null
@@ -855,23 +985,23 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 	union(o: QuerySource<Input> | Input[]): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.union(rows))
 	}
-	unionBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key): QuerySource<Input> {
-		return this.fromOther(o, (rows) => this.directSource.unionBy(rows, k))
+	unionBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
+		return this.fromOther(o, (rows) => this.directSource.unionBy(rows, k, c))
 	}
 	intersect(o: QuerySource<Input> | Input[]): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.intersect(rows))
 	}
-	intersectBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key): QuerySource<Input> {
-		return this.fromOther(o, (rows) => this.directSource.intersectBy(rows, k))
+	intersectBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
+		return this.fromOther(o, (rows) => this.directSource.intersectBy(rows, k, c))
 	}
 	except(o: QuerySource<Input> | Input[]): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.except(rows))
 	}
-	exceptBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key): QuerySource<Input> {
-		return this.fromOther(o, (rows) => this.directSource.exceptBy(rows, k))
+	exceptBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
+		return this.fromOther(o, (rows) => this.directSource.exceptBy(rows, k, c))
 	}
-	distinctBy<Key>(k: (item: Input) => Key): QuerySource<Input> {
-		return this.wrap(this.directSource.distinctBy(k))
+	distinctBy<Key>(k: (item: Input) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
+		return this.wrap(this.directSource.distinctBy(k, c))
 	}
 	reverse(): QuerySource<Input> {
 		return this.wrap(this.directSource.reverse())
@@ -989,19 +1119,57 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		k: (item: Input) => Key,
-		r: (key: Key, items: SubQuerySource<Input>) => Result
+		r: (key: Key, items: SubQuerySource<Input>) => Result,
+		c?: (a: Key, b: Key) => boolean
 	): QuerySource<Result> {
-		return new ArrayQuerySource<Result>(this.directSource.groupBy(k, r))
+		return new ArrayQuerySource<Result>(this.directSource.groupBy(k, r, c))
 	}
 	aggregateBy<Key, Acc>(
 		k: (item: Input) => Key,
 		s: Acc,
-		f: (acc: Acc, item: Input) => Acc
+		f: (acc: Acc, item: Input) => Acc,
+		c?: (a: Key, b: Key) => boolean
 	): QuerySource<{ key: Key; value: Acc }> {
-		return new ArrayQuerySource(this.directSource.aggregateBy(k, s, f))
+		return new ArrayQuerySource(this.directSource.aggregateBy(k, s, f, c))
 	}
-	defaultIfEmpty(d: Input): Promise<Input> {
-		return Promise.resolve(this.directSource.defaultIfEmpty(d))
+	defaultIfEmpty(dft?: Input): QuerySource<Input> {
+		return this.wrap(this.directSource.defaultIfEmpty(dft))
+	}
+	order(): QuerySource<Input> {
+		return this.wrap(this.directSource.order())
+	}
+	orderDescending(): QuerySource<Input> {
+		return this.wrap(this.directSource.orderDescending())
+	}
+	countBy<Key>(keySelector: (item: Input) => Key): QuerySource<{ key: Key; count: number }> {
+		return new ArrayQuerySource(this.directSource.countBy(keySelector))
+	}
+	async toDictionary<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Promise<Map<Key, Element>> {
+		return Promise.resolve(this.directSource.toDictionary(keySelector, elementSelector))
+	}
+	async toLookup<Key, Element = Input>(
+		keySelector: (item: Input) => Key,
+		elementSelector?: (item: Input) => Element
+	): Promise<Map<Key, Element[]>> {
+		return Promise.resolve(this.directSource.toLookup(keySelector, elementSelector))
+	}
+	async toHashSet(): Promise<Set<Input>> {
+		return Promise.resolve(this.directSource.toHashSet())
+	}
+	async toList(): Promise<Input[]> {
+		return this.toArray()
+	}
+	cast<Output>(fn: (item: Input) => Output): QuerySource<Output> {
+		return new ArrayQuerySource(this.directSource.cast(fn))
+	}
+	ofType<Output extends Input>(guard: (item: Input) => item is Output): QuerySource<Output> {
+		return new ArrayQuerySource(this.directSource.ofType(guard))
+	}
+	average(selector?: (item: Input) => number): Promise<number> {
+		return this.avg(selector)
 	}
 	count(p?: (item: Input) => boolean): Promise<number> {
 		return Promise.resolve(this.directSource.count(p))
