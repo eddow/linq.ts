@@ -1,6 +1,6 @@
 import { from } from '@linq.ts/core'
 import { expect } from 'chai'
-import { compileSource } from '../src/plugin'
+import { compileSource, validateSource } from '../src/plugin'
 
 // File samples embed raw lq`...` templates without nesting template literals (BT === '`').
 const BT = '/*`*/'.slice(2, 3)
@@ -19,7 +19,7 @@ async function runCompiled(code: string, scope: Record<string, unknown>): Promis
 	return fn(from, ...names.map((n) => scope[n]))
 }
 
-describe('lq-compile v2 parity (emitted calls === runtime tag rows)', () => {
+describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 	const users = [
 		{ name: 'a', age: 20, deptId: 1 },
 		{ name: 'b', age: 30, deptId: 2 },
@@ -162,5 +162,27 @@ describe('lq-compile v2 parity (emitted calls === runtime tag rows)', () => {
 						.toArray()
 				)
 		)
+	})
+
+	it('where after select into falls back to the runtime tag', async () => {
+		const src = lqFile('from u in ${users} where u.age > 25 select u.age into a where a > 30 select a')
+		expect(validateSource(src, 'f.ts')).to.deep.equal([])
+		expect(compileSource(src, 'f.ts')).to.deep.equal([])
+	})
+
+	it('join after select into falls back to the runtime tag', async () => {
+		const src = lqFile(
+			'from u in ${users} select u into a join d in ${depts} on a.deptId equals d.id select d.name'
+		)
+		expect(validateSource(src, 'f.ts')).to.deep.equal([])
+		expect(compileSource(src, 'f.ts')).to.deep.equal([])
+	})
+
+	it('where after group into falls back to the runtime tag', async () => {
+		const src = lqFile(
+			'from u in ${users} group u by u.deptId into g where g.key > 1 select { dept: g.key, n: g.count() }'
+		)
+		expect(validateSource(src, 'f.ts')).to.deep.equal([])
+		expect(compileSource(src, 'f.ts')).to.deep.equal([])
 	})
 })

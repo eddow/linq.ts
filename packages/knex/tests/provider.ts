@@ -37,7 +37,7 @@ export function getDb(): Knex {
 }
 
 before(async () => {
-	// Create an in-memory SQLite database for testing	const { default: knex } = await import('knex')
+	// Create an in-memory SQLite database for testing
 	db = knex({
 		client: 'sqlite3',
 		connection: {

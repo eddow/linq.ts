@@ -9,7 +9,7 @@ const users = [
 	{ id: 4, name: 'David', age: 28, dept: 'IT' },
 ]
 
-describe('lq v1 core (Array)', () => {
+describe('lq core (Array)', () => {
 	it('basic from-where-select stays lazy and matches method syntax', async () => {
 		const q = lq<string>`from u in ${users} where u.age > 25 select u.name`
 		const rows = await q.toArray()
@@ -33,6 +33,24 @@ describe('lq v1 core (Array)', () => {
 			.toArray()
 		expect(await q.toArray()).to.deep.equal(expected)
 	})
+	it('orderby ascending is the default direction', async () => {
+		const q = lq<string>`from u in ${users} orderby u.age ascending select u.name`
+		const expected = await from(users)
+			.orderBy((u) => u.age)
+			.select((u) => u.name)
+			.toArray()
+		expect(await q.toArray()).to.deep.equal(expected)
+	})
+	it('orderby supports three keys', async () => {
+		const q = lq<string>`from u in ${users} orderby u.dept, u.age descending, u.name select u.name`
+		const expected = await from(users)
+			.orderBy((u) => u.dept)
+			.thenByDescending((u) => u.age)
+			.thenBy((u) => u.name)
+			.select((u) => u.name)
+			.toArray()
+		expect(await q.toArray()).to.deep.equal(expected)
+	})
 	it('select object literal shape', async () => {
 		const q = lq<{
 			name: string
@@ -49,16 +67,5 @@ describe('lq v1 core (Array)', () => {
 		}
 		expect((err as Error).message).to.match(/clause 2/)
 		expect((err as Error).message).to.match(/x/)
-	})
-	it('v1 rejects join with method-syntax pointer', async () => {
-		const { parseLqBody } = await import('../src/parser.js')
-		const NUL = String.fromCharCode(0)
-		expect(() =>
-			parseLqBody(
-				`from u in ${NUL}0${NUL} join d in ${NUL}0${NUL} on u.dept equals d.name select u`,
-				1,
-				'v1'
-			)
-		).to.throw(/needs v2.*join/)
 	})
 })

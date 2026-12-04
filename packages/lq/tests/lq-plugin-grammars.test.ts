@@ -1,7 +1,9 @@
 import { from } from '@linq.ts/core'
 import { expect } from 'chai'
+import { readFileSync } from 'node:fs'
 import { GRAMMAR_DEF } from '../src/grammar-def'
 import { getMonarchDef, getTextMateGrammar, getTreeSitterRules } from '../src/grammars'
+import { parseLqBody } from '../src/parser'
 import { compileSource, findLqTemplates, lqPlugin, validateSource } from '../src/plugin'
 
 // File samples embed raw lq`...` templates. A block comment holds the
@@ -23,7 +25,7 @@ describe('lq-build-plugin', () => {
 	it('validate-only passes clean templates', () => {
 		expect(validateSource(lqFile('from u in ${users} select u'), 'f.ts')).to.deep.equal([])
 	})
-	it('validate-only passes a realistic file with v1 + v2 templates', () => {
+	it('validate-only passes a realistic file with mixed templates', () => {
 		const src = [
 			'import lq from ' + SQ + '@linq.ts/lq' + SQ,
 			'const a = lq' + BT + 'from u in ${users} where u.age > 20 orderby u.dept, u.age descending select u.name' + BT,
@@ -94,17 +96,15 @@ describe('lq-grammars', () => {
 			expect(ts).to.include(kw)
 		}
 	})
-	it('member named like a keyword lexes as member, clause still splits', async () => {
-		const { parseLqBody } = await import('../src/parser')
+	it('member named like a keyword lexes as member, clause still splits', () => {
 		const NUL = String.fromCharCode(0)
-		const q = parseLqBody('from u in ' + NUL + '0' + NUL + ' where u.where > 0 select u', 1, 'v2')
+		const q = parseLqBody('from u in ' + NUL + '0' + NUL + ' where u.where > 0 select u', 1)
 		expect(q.clauses.map((c) => c.kind)).to.deep.equal(['from', 'where', 'select'])
 		const tm = JSON.stringify(getTextMateGrammar())
 		expect(tm).to.include('where')
 	})
-	it('runtime entry never imports node-only plugin (import boundary)', async () => {
-		const fs = await import('node:fs')
-		const src = fs.readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
+	it('runtime entry never imports node-only plugin (import boundary)', () => {
+		const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
 		expect(src).to.not.match(/from\s+['"]\.\/plugin['"]/)
 		expect(src).to.not.match(/require\(['"]\.\/plugin['"]\)/)
 		expect(src).to.not.match(/\bunplugin\b/i)

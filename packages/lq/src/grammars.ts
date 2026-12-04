@@ -3,11 +3,13 @@
  *
  * The runtime lexer (`parser.ts`), the build plugin (`plugin.ts`), and the
  * editors must never drift apart: every keyword list here derives from
- * `GRAMMAR_DEF`, and `scripts/emit-vscode.ts` writes the checked-in VSCode
- * artifact (`generated/vscode-lq/`). CI (`check:grammars`) fails on stale
- * artifacts.
+ * `GRAMMAR_DEF`, and `apps/editors/scripts/emit-vscode.ts` writes the
+ * checked-in editor VSCode artifact (`apps/editors/generated/vscode-lq/`).
+ * CI (`check:grammars` in apps/editors) fails on stale artifacts.
  */
 import { GRAMMAR_DEF } from './grammar-def'
+
+export { LQ_VERSION } from './grammar-def'
 
 export interface TextMateGrammar {
 	name: string

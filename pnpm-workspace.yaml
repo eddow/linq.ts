@@ -1,4 +1,10 @@
+# Folder = distribution channel:
+# - packages/* : npm libraries (only non-private ones publish).
+# - apps/*     : non-npm products, always "private": true (the lq editor
+#   product lives at apps/editors; future deployed apps beside it).
+# Enforced by `pnpm check:publish`.
 onlyBuiltDependencies:
   - sqlite3
 packages:
   - "packages/*"
+  - "apps/*"

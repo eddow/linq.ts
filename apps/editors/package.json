@@ -1,5 +1,5 @@
 {
-  "name": "@linq.ts/lq-ls",
+  "name": "@linq.ts/lq-editors",
   "version": "0.1.0",
   "type": "module",
   "private": true,
@@ -15,7 +15,9 @@
     "dev": "tsdown --watch",
     "build": "tsdown",
     "test": "mocha",
-    "test:watch": "mocha watch"
+    "test:watch": "mocha watch",
+    "emit:vscode": "tsx scripts/emit-vscode.ts",
+    "check:grammars": "tsx scripts/check-grammars.ts"
   },
   "types": "./dist/index.d.ts",
   "devDependencies": {

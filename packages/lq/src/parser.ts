@@ -232,11 +232,7 @@ export function splitFromFragment(fragment: string): { rangeVar: string; source:
 }
 
 /** Parse the interleaved template body into 1-based indexed clauses. */
-export function parseLqBody(
-	body: string,
-	_valuesLength: number,
-	version: 'v1' | 'v2' = 'v2'
-): ParsedQuery {
+export function parseLqBody(body: string, _valuesLength: number): ParsedQuery {
 	const boundaries = findBoundaries(body)
 	if (boundaries.length === 0 || boundaries[0].kind !== 'from' || boundaries[0].index !== 0) {
 		throw new LqSyntaxError(1, 'from', body, 'a query must start with `from <var> in ${src}`')
@@ -253,51 +249,6 @@ export function parseLqBody(
 	const markerRe = /\0(\d+)\0/g
 	for (let m: RegExpExecArray | null = markerRe.exec(body); m !== null; m = markerRe.exec(body)) {
 		maxPlaceholder = Math.max(maxPlaceholder, Number(m[1]))
-	}
-	// v1 gate: reject v2 keywords with an explicit method-syntax pointer.
-	if (version === 'v1') {
-		for (const clause of clauses) {
-			if (clause.kind === 'join') {
-				fail(
-					clause.index,
-					'join',
-					clause.text,
-					'needs v2 (`join` is not in v1) — use method syntax `.join()`'
-				)
-			}
-			if (clause.kind === 'group') {
-				fail(
-					clause.index,
-					'group',
-					clause.text,
-					'needs v2 (`group` is not in v1) — use method syntax `.groupBy()`'
-				)
-			}
-			if (clause.kind === 'let') {
-				fail(
-					clause.index,
-					'let',
-					clause.text,
-					'needs v2 (`let` is not in v1) — inline the expression in method syntax'
-				)
-			}
-			if (clause.kind === 'from' && clause.index > 1) {
-				fail(
-					clause.index,
-					'from',
-					clause.text,
-					'needs v2 (second `from` is not in v1) — use method syntax `.selectMany()`'
-				)
-			}
-			if (/\binto\b/.test(maskStrings(clause.text))) {
-				fail(
-					clause.index,
-					clause.kind,
-					clause.text,
-					'needs v2 (`into` continuations are not in v1) — use method syntax'
-				)
-			}
-		}
 	}
 	return { clauses, maxPlaceholder }
 }
@@ -560,12 +511,12 @@ export function markSourcePlaceholders(body: string): { marked: string; count: n
  * Validate a source-level template body (with `${...}` placeholders) using
  * the SAME parser the runtime tag uses. Returns stub-validated diagnostics.
  * Shape errors come from `parseLqBody`; expression errors need values, so
- * this only guarantees shape/v1-gate parity — see `validateWithStubs` in
+ * this only guarantees shape parity — see `validateWithStubs` in
  * the plugin for full expression validation via `desugar`.
  */
-export function validateSourceBody(body: string, version: 'v1' | 'v2' = 'v2'): void {
+export function validateSourceBody(body: string): void {
 	const { marked, count } = markSourcePlaceholders(body)
-	parseLqBody(marked, count, version)
+	parseLqBody(marked, count)
 }
 
 /**

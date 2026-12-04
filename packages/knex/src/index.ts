@@ -1,4 +1,5 @@
 import {
+	ArraySubQuerySource,
 	BaseQuerySource,
 	DbObject,
 	DbOperator,
@@ -14,6 +15,7 @@ import {
 	parsePredicate,
 	parseScalarLambda,
 	parseValue,
+	stableKey,
 	type QueryProvider,
 	type QuerySource,
 	type SyncQuerySource,
@@ -46,10 +48,10 @@ function reverseOrders(orders: KnexOrdering[]): KnexOrdering[] {
 }
 
 /** Group-side column refs (`__items.*`) may appear inside `g.count/sum/...`. */
-function isInnerRef(v: DbValue | import('@linq.ts/core/provide').DbObject<unknown>): boolean {
+function isInnerRef(v: DbValue | DbObject<unknown>): boolean {
 	if (v instanceof DbVariable) return true
 	if (v instanceof DbOperator) {
-		return (v.operands as (DbValue | import('@linq.ts/core/provide').DbObject<unknown>)[]).every(
+		return (v.operands as (DbValue | DbObject<unknown>)[]).every(
 			(o) => (o instanceof DbObject ? true : isInnerRef(o as DbValue))
 		)
 	}
@@ -59,7 +61,7 @@ function isInnerRef(v: DbValue | import('@linq.ts/core/provide').DbObject<unknow
 type OuterOf<T> = T
 
 /** Outer refs (`__outer.*` / plain columns) allowed in groupJoin projections. */
-function isOuterRef(v: DbValue | import('@linq.ts/core/provide').DbObject<unknown>): boolean {
+function isOuterRef(v: DbValue | DbObject<unknown>): boolean {
 	if (v instanceof DbVariable)
 		return (
 			v.name.startsWith('__outer.') ||
@@ -72,7 +74,7 @@ function isOuterRef(v: DbValue | import('@linq.ts/core/provide').DbObject<unknow
 		return Object.values(v.properties).every((p) => isOuterRef(p as DbValue))
 	if (v instanceof DbOperator) {
 		if (['__count', '__sum', '__avg', '__min', '__max', 'where'].includes(v.operator)) return false
-		return (v.operands as (DbValue | import('@linq.ts/core/provide').DbObject<unknown>)[]).every(
+		return (v.operands as (DbValue | DbObject<unknown>)[]).every(
 			(o) => (o instanceof DbObject ? isOuterRef(o) : isOuterRef(o as DbValue))
 		)
 	}
@@ -270,9 +272,6 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		// One statement: run the sequence query itself, then compare client-side.
 		// Scalar sequences (`select(u => u.col)`) compare the unwrapped value;
 		// object rows compare by value equality (stableKey).
-		const { stableKey } = (await import('@linq.ts/core/provide')) as unknown as {
-			stableKey: (v: unknown) => string
-		}
 		if ((this.state as { scalarMode?: boolean }).scalarMode) {
 			const vals = (await this.toArray()) as unknown[]
 			const target = (value as unknown as { value?: unknown })?.value ?? value
@@ -290,9 +289,6 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		if (myCount !== b.length) return false
 		const a = await this.materializeInputRows()
 		if (a.length !== b.length) return false
-		const { stableKey } = (await import('@linq.ts/core/provide')) as unknown as {
-			stableKey: (v: unknown) => string
-		}
 		return a.every((v, i) => stableKey(v) === stableKey(b[i]))
 	}
 	private toRows(other: QuerySource<Input> | Input[]): Promise<Input[]> {
@@ -531,9 +527,6 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		return src as unknown as QuerySource<Input>
 	}
 	private async applyClientSet(a: Input[], b: Input[], op: string): Promise<Input[]> {
-		const { stableKey } = (await import('@linq.ts/core/provide')) as unknown as {
-			stableKey: (v: unknown) => string
-		}
 		if (op === 'union') {
 			const seen = new Set<string>()
 			const out: Input[] = []
@@ -700,8 +693,8 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		const aggregates: {
 			alias: string
 			op: string
-			arg: import('@linq.ts/core/provide').DbValue | null
-			filters: import('@linq.ts/core/provide').DbValue[]
+			arg: DbValue | null
+			filters: DbValue[]
 		}[] = []
 		for (const [alias, value] of Object.entries(parsedResult.properties)) {
 			if (value instanceof DbObject) {
@@ -722,12 +715,12 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 				['__count', '__sum', '__avg', '__min', '__max'].includes(value.operator)
 			) {
 				const filters =
-					(value as unknown as { aggFilters?: import('@linq.ts/core/provide').DbValue[] })
+					(value as unknown as { aggFilters?: DbValue[] })
 						.aggFilters ?? []
 				const arg =
 					value.operands.length === 0
 						? null
-						: (value.operands[0] as import('@linq.ts/core/provide').DbValue)
+						: (value.operands[0] as DbValue)
 				if (arg !== null && !isInnerRef(arg)) {
 					throw new Error(
 						`Unsupported groupJoin aggregate '${alias}': aggregates must reference the group (g), not outer columns.`
@@ -1176,18 +1169,17 @@ class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
 	static fromSync<T>(
 		parent: KnexClientRowsQuerySource<T>,
 		f: (
-			s: import('@linq.ts/core/provide').ArraySubQuerySource<T>
+			s: ArraySubQuerySource<T>
 		) =>
-			| import('@linq.ts/core/provide').SyncQuerySource<T>
-			| import('@linq.ts/core/provide').SyncQuerySource<unknown>
+			| SyncQuerySource<T>
+			| SyncQuerySource<unknown>
 	): KnexClientRowsQuerySource<T> {
 		return new KnexClientRowsQuerySource<T>(
 			parent.knex,
 			parent.table,
 			async () => {
-				const { ArraySubQuerySource } = await import('@linq.ts/core/provide')
 				const sub = new ArraySubQuerySource<T>(await parent.rows())
-				return (f(sub) as unknown as import('@linq.ts/core/provide').SyncQuerySource<T>).toArray()
+				return (f(sub) as unknown as SyncQuerySource<T>).toArray()
 			},
 			parent.ord
 		)

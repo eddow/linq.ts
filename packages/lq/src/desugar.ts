@@ -188,7 +188,7 @@ function checkIdents(
 			clauseIndex,
 			kind,
 			fragment,
-			`unknown range variable '${name}' (visible: ${[...rangeVars].join(', ') || '(none)'}) — v2 keywords need v2 (join/group/let/second-from/into), otherwise check the spelling`
+			`unknown range variable '${name}' (visible: ${[...rangeVars].join(', ') || '(none)'}) — check the spelling (join/group/let/second-from/into introduce new range variables)`
 		)
 	}
 	try {
@@ -199,29 +199,52 @@ function checkIdents(
 }
 
 function applyLets(fragment: string, lets: ReadonlyMap<string, string>): string {
-	let out = fragment
-	for (const [name, expr] of lets) {
-		const masked = maskStrings(out)
-		let res = ''
-		for (let i = 0; i < out.length; i++) {
-			if (
-				out.startsWith(name, i) &&
-				(i === 0 || !/[A-Za-z0-9_]/.test(out[i - 1])) &&
-				(i + name.length >= out.length || !/[A-Za-z0-9_]/.test(out[i + name.length]))
-			) {
-				if (masked[i] === ' ') {
-					res += out[i]
-					continue
+	if (lets.size === 0) return fragment
+	// AST-safe: skip non-computed Property keys (`{ k: ... }` with `let k`)
+	// and non-computed member properties (`u.age` with `let age`), mirroring
+	// collectIdents. Falls back to the fragment unchanged when unparseable
+	// (the expression check reports it later).
+	try {
+		const ast = parse(`(${fragment})`, { ecmaVersion: 2020 })
+		type Edit = { start: number; end: number; text: string }
+		const edits: Edit[] = []
+		const walk = (node: unknown, parent: unknown): void => {
+			if (node === null || typeof node !== 'object') return
+			const n = node as Record<string, unknown>
+			if (n.type === 'Identifier' && typeof n.name === 'string' && lets.has(n.name as string)) {
+				const p = parent as Record<string, unknown> | null
+				const isMemberProp =
+					p !== null &&
+					p.type === 'MemberExpression' &&
+					(p.property as unknown) === node &&
+					(p.computed as unknown) !== true
+				const isObjKey =
+					p !== null &&
+					p.type === 'Property' &&
+					(p.key as unknown) === node &&
+					(p.computed as unknown) !== true
+				if (!isMemberProp && !isObjKey) {
+					const id = n as unknown as { start: number; end: number }
+					edits.push({ start: id.start, end: id.end, text: `(${lets.get(n.name as string)})` })
 				}
-				res += `(${expr})`
-				i += name.length - 1
-			} else {
-				res += out[i]
+			}
+			for (const v of Object.values(n)) {
+				if (Array.isArray(v)) {
+					for (const x of v) walk(x, node)
+				} else if (v !== null && typeof v === 'object') walk(v, node)
 			}
 		}
-		out = res
+		walk(ast, null)
+		if (edits.length === 0) return fragment
+		edits.sort((a, b) => b.start - a.start)
+		let out = fragment
+		for (const e of edits) {
+			out = out.slice(0, e.start - 1) + e.text + out.slice(e.end - 1)
+		}
+		return out
+	} catch {
+		return fragment
 	}
-	return out
 }
 
 function makeLambda(paramNames: string[], bodyText: string): (...args: never[]) => unknown {
@@ -291,12 +314,8 @@ export interface LqAnalysis {
 	lets: Record<string, string>
 }
 
-export function desugar<Output>(
-	body: string,
-	values: unknown[],
-	version: 'v1' | 'v2' = 'v2'
-): DesugarPlan<Output> {
-	const parsed = parseLqBody(body, values.length, version)
+export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Output> {
+	const parsed = parseLqBody(body, values.length)
 	const clauses = parsed.clauses
 	if (parsed.maxPlaceholder >= values.length) {
 		throw new LqSyntaxError(
@@ -311,7 +330,23 @@ export function desugar<Output>(
 	const lets = new Map<string, string>()
 	let fromCount = 0
 	let selectSeen = false
-	let groupContinuation: string | null = null
+	let chainJoinCount = 0
+	let lastGroupOp: Op | null = null
+	// Non-terminal `join` leaves scope as __join: later join/group clauses would
+	// need join-fusion the runtime never implements — fail fast instead.
+	let joinPending = false
+	/**
+	 * `group <elem> by <key> into g`: <elem>/<key> fragments address the
+	 * pre-group scope; post-`into` key-only filters push down onto them.
+	 */
+	let groupIntoKey: { elem: string; key: string; scopeVar: string } | null = null
+	/**
+	 * `select <expr> into g`: <expr> addresses the pre-select scope; the
+	 * executor rebases `a.<col>` fragments onto `<expr with u→scopeVar>`.
+	 */
+	let selectIntoKey: { expr: string; scopeVar: string; intoVar: string } | null = null
+	/** outer/inner of the second `from` (scope precision for pair rewrite). */
+	let pairInfo: { outer: string; inner: string } | null = null
 	interface JoinInfo {
 		rangeVar: string
 		srcIdx: number | null
@@ -400,6 +435,25 @@ export function desugar<Output>(
 				ops.push({ type: 'base', clauseIndex: index, text, rangeVar: parts.rangeVar, srcIdx })
 				rangeVars.add(parts.rangeVar)
 			} else {
+				// A `from` following where/orderby/select/group/join is a
+				// subquery fragment (`where u.age > from x in ...`), not a
+				// second source: the parser split the inner `from` into a
+				// clause. Genuine second-`from` only follows from/selectMany.
+				const prevType = ops.length > 0 ? (ops[ops.length - 1].type as string) : 'start'
+				if (['where', 'orderby', 'select', 'group', 'join', 'groupJoin', 'leftJoin'].includes(prevType))
+					fail(
+						index,
+						kind,
+						text,
+						'subqueries (`from … select` inside an expression) are not supported — materialize with toArray() first, then query the rows'
+					)
+				if (fromCount > 2)
+					fail(
+						index,
+						kind,
+						text,
+						'a third `from` is not supported — chain `.selectMany()` in method syntax instead'
+					)
 				const selParts = splitFromFragment(frag)
 				if (!selParts) fail(index, kind, text, 'expected `from <var> in <outer>.<member>`')
 				const srcIdx = sourcePlaceholderIndex(selParts.source)
@@ -421,12 +475,33 @@ export function desugar<Output>(
 						'second `from` must be `from <v> in <outer>.<member>` (selectMany over a member)'
 					)
 				if (!rangeVars.has(mm[1])) fail(index, kind, text, `unknown range variable '${mm[1]}'`)
-				if (version === 'v1')
+				if (selParts.rangeVar === mm[1] || rangeVars.has(selParts.rangeVar))
 					fail(
 						index,
 						kind,
 						text,
-						'needs v2 (second `from` is not in v1) — use method syntax `.selectMany()`'
+						`from variable '${selParts.rangeVar}' shadows a range variable — rename it`
+					)
+				if (lets.size > 0)
+					fail(
+						index,
+						kind,
+						text,
+						'`let` before a second `from` is not supported — inline the `let` first, or materialize with toArray()'
+					)
+				if (joinPending)
+					fail(
+						index,
+						kind,
+						text,
+						'`from` after a non-terminal `join` is not supported — project with `select` first'
+					)
+				if (groupIntoKey !== null)
+					fail(
+						index,
+						kind,
+						text,
+						'`from` after `group ... into` is not supported — project with `select` first'
 					)
 				ops.push({
 					type: 'selectMany',
@@ -441,13 +516,6 @@ export function desugar<Output>(
 			continue
 		}
 		if (kind === 'let') {
-			if (version === 'v1')
-				fail(
-					index,
-					kind,
-					text,
-					'needs v2 (`let` is not in v1) — inline the expression in method syntax'
-				)
 			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
 			const s = splitLetFragment(frag)
 			if (!s) fail(index, kind, text, 'expected `let <name> = <expr>`')
@@ -455,17 +523,50 @@ export function desugar<Output>(
 				fail(index, kind, text, `let name '${s.name}' shadows a range variable`)
 			noMarkers(s.expr, index, kind)
 			checkIdents(applyLets(s.expr, lets), rangeVars, lets, new Set(), index, kind)
+			if (groupIntoKey !== null) {
+				const usesGroup = [...rangeVars].some(
+					(v) => v !== s.name && mentionsIdent(applyLets(s.expr, lets), v)
+				)
+				if (usesGroup)
+					fail(
+						index,
+						kind,
+						text,
+						'`let` may not reference a `group ... into` continuation — project with `select` first'
+					)
+			}
 			lets.set(s.name, `(${applyLets(s.expr, lets)})`)
 			ops.push({ type: 'let', clauseIndex: index, text, name: s.name })
 			continue
 		}
 		if (kind === 'where') {
 			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			if (/\bfrom\b/.test(maskStrings(frag)))
+				fail(
+					index,
+					kind,
+					text,
+					'subqueries (`from … select` inside an expression) are not supported — materialize with toArray() first'
+				)
 			ops.push({ type: 'where', clauseIndex: index, text })
 			continue
 		}
 		if (kind === 'orderby') {
 			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			if (lastGroupOp !== null)
+				fail(
+					index,
+					kind,
+					text,
+					'`orderby` after `group` is not supported — order before the `group`, or project then order'
+				)
+			if (joinPending)
+				fail(
+					index,
+					kind,
+					text,
+					'`orderby` between `join` and its `select` is not supported — project with `select` first'
+				)
 			const keys = splitOrderbyKeys(frag)
 			if (keys.length === 0 || keys.some((k) => !k.key))
 				fail(index, kind, text, 'expected `orderby <key> [ascending|descending] (, ...)`')
@@ -473,9 +574,29 @@ export function desugar<Output>(
 			continue
 		}
 		if (kind === 'join') {
-			if (version === 'v1')
-				fail(index, kind, text, 'needs v2 (`join` is not in v1) — use method syntax `.join()`')
 			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			chainJoinCount++
+			if (chainJoinCount > 1)
+				fail(
+					index,
+					kind,
+					text,
+					'chained `join` over two prior range variables is not supported — chain `.join()` in method syntax'
+				)
+			if (joinPending)
+				fail(
+					index,
+					kind,
+					text,
+					'chained `join` before the pending `join` selects is not supported — project with `select` first'
+				)
+			if (groupIntoKey !== null)
+				fail(
+					index,
+					kind,
+					text,
+					'`join` after `group ... into` is not supported — project with `select` first'
+				)
 			const s = splitJoinFragment(frag)
 			if (!s)
 				fail(index, kind, text, 'expected `join <v> in ${src} on <ok> equals <ik> [into <g>]`')
@@ -506,6 +627,10 @@ export function desugar<Output>(
 				innerKey: s.innerKey,
 				intoVar: s.intoVar,
 			})
+			// Stash the outer scope var on the op: the executor's groupJoin
+			// keeps `current` on the outer source until the terminal select.
+			if (s.intoVar)
+				(ops[ops.length - 1] as Record<string, unknown>).__outerVar = [...rangeVars][0]
 			if (s.intoVar) {
 				if ([...rangeVars].some((v) => v === s.intoVar))
 					fail(index, kind, text, `join group name '${s.intoVar}' shadows a range variable`)
@@ -518,17 +643,40 @@ export function desugar<Output>(
 					outerKey: s.outerKey,
 					innerKey: s.innerKey,
 				})
+				// `join … into g` does NOT consume the outer scope: C# keeps
+				// the outer range variable visible until `select` (the group
+				// rides `into g`). Track the alias so `where` between
+				// `into` and `select` can tell outer refs from group refs.
 			} else {
 				rangeVars.add(s.rangeVar)
+				joinPending = true
 			}
 			continue
 		}
 		if (kind === 'group') {
-			if (version === 'v1')
-				fail(index, kind, text, 'needs v2 (`group` is not in v1) — use method syntax `.groupBy()`')
-			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			if (selectSeen)
+				fail(
+					index,
+					kind,
+					text,
+					'`select` before `group` is not supported — project after the `group` (e.g. `group u by u.dept into g select ...`), or chain `.groupBy()` in method syntax'
+				)
+			if (joinPending)
+				fail(
+					index,
+					kind,
+					text,
+					'`group` after a non-terminal `join` is not supported — project with `select` first'
+				)
 			const s = splitGroupFragment(frag)
 			if (!s) fail(index, kind, text, 'expected `group <elem> by <key> [into <g>]`')
+			if (/\bfrom\b/.test(maskStrings(s.element)) || /\bfrom\b/.test(maskStrings(s.key)))
+				fail(
+					index,
+					kind,
+					text,
+					'subqueries (`from … select` inside an expression) are not supported — materialize with toArray() first'
+				)
 			ops.push({
 				type: 'group',
 				clauseIndex: index,
@@ -536,13 +684,18 @@ export function desugar<Output>(
 				element: s.element,
 				key: s.key,
 				intoVar: s.intoVar,
+				scopeVar: [...rangeVars][0] ?? null,
 			})
 			if (s.intoVar) {
-				groupContinuation = s.intoVar
+				const cur = ops[ops.length - 1] as Record<string, unknown>
+				// Post-`into` key-only filters push down onto these (see executeOps).
+				groupIntoKey = { elem: s.element, key: s.key, scopeVar: (cur.scopeVar as string) ?? s.intoVar }
 				rangeVars.clear()
 				rangeVars.add(s.intoVar)
+				lastGroupOp = null
 			} else {
 				selectSeen = true
+				lastGroupOp = ops[ops.length - 1] as unknown as Op
 			}
 			continue
 		}
@@ -552,11 +705,18 @@ export function desugar<Output>(
 					index,
 					kind,
 					text,
-					'only one terminal `select` is allowed (use `into` continuations for v2 queries)'
+					'only one terminal `select` is allowed (use `into` continuations for follow-up queries)'
 				)
 			const intoSplit = splitTopLevelIntoSelect(frag)
 			if (intoSplit) {
 				selectSeen = false
+				if (/\bfrom\b/.test(maskStrings(intoSplit[0])))
+					fail(
+						index,
+						kind,
+						text,
+						'subqueries (`from … select` inside an expression) are not supported — materialize with toArray() first'
+					)
 				ops.push({
 					type: 'selectInto',
 					clauseIndex: index,
@@ -564,29 +724,46 @@ export function desugar<Output>(
 					expr: intoSplit[0].trim(),
 					intoVar: intoSplit[1].trim(),
 				})
-				if (
-					!/^[A-Za-z_][A-Za-z0-9_]*$/.test(
-						(ops[ops.length - 1] as Record<string, unknown>).intoVar as string
-					)
-				)
+				if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test((ops[ops.length - 1] as Record<string, unknown>).intoVar as string))
 					fail(index, kind, text, 'expected `select <expr> into <g>`')
-				groupContinuation = (ops[ops.length - 1] as Record<string, unknown>).intoVar as string
+				const intoVar = (ops[ops.length - 1] as Record<string, unknown>).intoVar as string
+				selectIntoKey = {
+					expr: (ops[ops.length - 1] as Record<string, unknown>).expr as string,
+					scopeVar: [...rangeVars][0] ?? intoVar,
+					intoVar,
+				}
 				rangeVars.clear()
-				rangeVars.add(groupContinuation)
+				rangeVars.add(intoVar)
+				lastGroupOp = null
+				// selectInto continuations fall back to the runtime tag in
+				// compile mode (rewritten pushdown shapes) — see
+				// analyzeStructureInner; validation still passes here.
 			} else {
 				selectSeen = true
+				if (joinPending) joinPending = false
+				lastGroupOp = null
 				ops.push({ type: 'select', clauseIndex: index, text })
 			}
 			continue
 		}
 		fail(index, kind, text, `unsupported clause`)
 	}
-	if (!ops.some((o) => o.type === 'select' || o.type === 'group')) {
+	const lastOp = ops[ops.length - 1] as unknown as { type: string; intoVar?: string | null; clauseIndex: number } | undefined
+	if (lastOp?.type === 'group' && !lastOp.intoVar) {
+		const text = clauses[clauses.length - 1].text
+		fail(
+			clauses[clauses.length - 1].index,
+			clauses[clauses.length - 1].kind,
+			text,
+			'a terminal `group … by …` with no `select`/`into` is illegal in C# — add a terminal `select` (e.g. `group u by u.dept into g select { dept: g.key, n: g.count() }`)'
+		)
+	}
+	if (!ops.some((o) => o.type === 'select' || o.type === 'selectInto')) {
 		fail(
 			clauses[clauses.length - 1].index,
 			clauses[clauses.length - 1].kind,
 			clauses[clauses.length - 1].text,
-			'a query must end with `select` (or `group...by`)'
+			'a query must end with `select` (continuations end with a terminal `select` too)'
 		)
 	}
 	return {
@@ -594,7 +771,7 @@ export function desugar<Output>(
 		run() {
 			const baseOp = ops.find((o) => o.type === 'base') as unknown as { srcIdx: number } | undefined
 			const base = baseOp ? values[baseOp.srcIdx] : undefined
-			return executeOps(base, ops, values, lets, version) as QuerySource<Output>
+			return executeOps(base, ops, values, lets) as QuerySource<Output>
 		},
 	}
 }
@@ -602,11 +779,11 @@ export function desugar<Output>(
 /**
  * Provider-free, value-free structural analysis shared by validation and
  * compile emission. Runs the SAME clause splitter/sequence checks as
- * `desugar` (v1 slice only): single `from`, repeatable `where`, one
- * `orderby`, terminal `select`. Returns null for anything outside the v1
- * slice (second-`from`, `let`, `join`, `group`, continuations, member-path
- * or placeholder sources beyond the base) so compile mode can fall back
- * to the runtime tag.
+ * `desugar` over the full clause set: single or carried second `from`,
+ * repeatable `where`, one `orderby`, `let`, `join`/`group`, continuations,
+ * and terminal `select`. Returns null for anything outside that slice
+ * (member-path or placeholder sources beyond the base, unsupported shapes)
+ * so compile mode can fall back to the runtime tag.
  */
 export function analyzeStructure(body: string, valuesLength: number): LqAnalysis | null {
 	try {
@@ -618,14 +795,14 @@ export function analyzeStructure(body: string, valuesLength: number): LqAnalysis
 }
 
 /**
- * Full v1+v2 structural analysis. Mirrors the `desugar` validation pass
+ * Full structural analysis. Mirrors the `desugar` validation pass
  * clause-for-clause (same splitters, same order/scope rules), minus value
  * binding: no `in ${...}` arity checks, no expression evaluation. Anything
  * it accepts, `desugar` also accepts — the plugin double-checks by running
  * `desugar` with stub values, so emission never diverges from runtime.
  */
 function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis | null {
-	const parsed = parseLqBody(body, valuesLength, 'v2')
+	const parsed = parseLqBody(body, valuesLength)
 	if (parsed.clauses.length === 0 || parsed.clauses[0].kind !== 'from') return null
 	const rangeVars = new Set<string>()
 	const lets: Record<string, string> = {}
@@ -641,6 +818,8 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 	let sourceIndex = -1
 	let fromCount = 0
 	let selectSeen = false
+	/** selectInto/groupInto seen with a later clause pending: compile falls back (runtime tag). */
+	let deferredInto = false
 	const parseable = (frag: string): boolean => {
 		try {
 			parse(`(function(){ return (${frag}); })`, { ecmaVersion: 2020 })
@@ -712,11 +891,18 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 		}
 		if (kind === 'where') {
 			if (selectSeen || !parseable(expandLets(frag, lets))) return null
+			// `where` after any `into` continuation is runtime-only (alias
+			// lowering / key-pushdown): fall back to the runtime tag.
+			// `where` before the `into` still compiles (deferredInto false).
+			if (deferredInto) return null
 			ops.push({ type: 'where' })
 			continue
 		}
 		if (kind === 'join') {
 			if (selectSeen) return null
+			// `join` after an `into` continuation: the executor rebases keys
+			// through the into-expression — runtime-only, so fall back.
+			if (deferredInto) return null
 			const s = splitJoinFragment(frag)
 			if (!s) return null
 			const srcIdx = sourcePlaceholderIndex(s.srcText)
@@ -762,6 +948,7 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 			if (s.intoVar) {
 				rangeVars.clear()
 				rangeVars.add(s.intoVar)
+				deferredInto = true
 			} else {
 				selectSeen = true
 			}
@@ -769,6 +956,9 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 		}
 		if (kind === 'orderby') {
 			if (selectSeen || ops.some((o) => o.type === 'orderby' || o.type === 'select')) return null
+			// `orderby` after an `into` continuation keeps runtime-only
+			// ordering semantics (alias/aggregate lowering): fall back.
+			if (deferredInto) return null
 			const keys = splitOrderbyKeys(frag)
 			if (
 				keys.length === 0 ||
@@ -791,6 +981,7 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 				ops.push({ type: 'selectInto', expr, intoVar })
 				rangeVars.clear()
 				rangeVars.add(intoVar)
+				deferredInto = true
 			} else {
 				if (!parseable(expandLets(frag, lets))) return null
 				selectSeen = true
@@ -809,34 +1000,195 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 
 /** Expand `let` bindings textually (analysis copy of `applyLets`). */
 function expandLets(fragment: string, lets: Record<string, string>): string {
-	let out = fragment
-	for (const name of Object.keys(lets)) {
-		const expr = lets[name]
-		const masked = maskStrings(out)
-		let res = ''
-		for (let i = 0; i < out.length; i++) {
-			if (
-				out.startsWith(name, i) &&
-				(i === 0 || !wordChar(out[i - 1])) &&
-				(i + name.length >= out.length || !wordChar(out[i + name.length]))
-			) {
-				if (masked[i] === ' ') {
-					res += out[i]
-					continue
-				}
-				res += `(${expr})`
-				i += name.length - 1
-			} else {
-				res += out[i]
-			}
-		}
-		out = res
-	}
-	return out
+	const map = new Map<string, string>(Object.entries(lets))
+	return applyLets(fragment, map)
 }
 
 function wordChar(ch: string): boolean {
 	return /[A-Za-z0-9_]/.test(ch)
+}
+
+/** Word-boundary identifier hit outside string literals. */
+function mentionsIdent(frag: string, name: string): boolean {
+	const masked = maskStrings(frag)
+	for (let p = 0; p + name.length <= frag.length; p++) {
+		if (
+			frag.startsWith(name, p) &&
+			(p === 0 || !wordChar(frag[p - 1])) &&
+			(p + name.length >= frag.length || !wordChar(frag[p + name.length]))
+		) {
+			if (masked[p] !== ' ') return true
+		}
+	}
+	return false
+}
+
+/** `name.` member access outside string literals (scalar continuations reject these). */
+function mentionsMember(frag: string, name: string): boolean {
+	const masked = maskStrings(frag)
+	for (let p = 0; p + name.length + 1 <= frag.length; p++) {
+		if (
+			frag.startsWith(name, p) &&
+			(p === 0 || !wordChar(frag[p - 1])) &&
+			frag[p + name.length] === '.'
+		) {
+			if (masked[p] !== ' ') return true
+		}
+	}
+	return false
+}
+
+/** Replace bare `name` with `(replacement)` ( AST-safe: member uses untouched). */
+function rewriteBareIdent(frag: string, name: string, replacement: string): string {
+	try {
+		const ast = parse(`(${frag})`, { ecmaVersion: 2020 })
+		type Edit = { start: number; end: number; text: string }
+		const edits: Edit[] = []
+		const walk = (node: unknown, parent: unknown): void => {
+			if (node === null || typeof node !== 'object') return
+			const n = node as Record<string, unknown>
+			if (n.type === 'Identifier' && (n.name as string) === name) {
+				const p = parent as Record<string, unknown> | null
+				const isMemberProp =
+					p !== null &&
+					p.type === 'MemberExpression' &&
+					(p.property as unknown) === node &&
+					(p.computed as unknown) !== true
+				const isObjKey =
+					p !== null &&
+					p.type === 'Property' &&
+					(p.key as unknown) === node &&
+					(p.computed as unknown) !== true
+				if (!isMemberProp && !isObjKey) {
+					const id = n as unknown as { start: number; end: number }
+					edits.push({ start: id.start, end: id.end, text: `(${replacement})` })
+				}
+			}
+			for (const v of Object.values(n)) {
+				if (Array.isArray(v)) {
+					for (const x of v) walk(x, node)
+				} else if (v !== null && typeof v === 'object') walk(v, node)
+			}
+		}
+		walk(ast, null)
+		if (edits.length === 0) return frag
+		edits.sort((a, b) => b.start - a.start)
+		let out = frag
+		for (const e of edits) {
+			out = out.slice(0, e.start - 1) + e.text + out.slice(e.end - 1)
+		}
+		return out
+	} catch {
+		return frag
+	}
+}
+
+/** Replace `obj.<prop>` prefixes with `newObj.<prop>` (string-safe). */
+function rewriteMemberPrefix(frag: string, name: string, newObj: string): string {
+	try {
+		const ast = parse(`(${frag})`, { ecmaVersion: 2020 })
+		type Edit = { start: number; end: number; text: string }
+		const edits: Edit[] = []
+		const walk = (node: unknown): void => {
+			if (node === null || typeof node !== 'object') return
+			const n = node as Record<string, unknown>
+			if (
+				n.type === 'MemberExpression' &&
+				(n as unknown as { computed?: boolean }).computed !== true &&
+				(n.object as Record<string, unknown> | undefined)?.type === 'Identifier' &&
+				((n.object as Record<string, unknown>).name as string) === name &&
+				(n.property as Record<string, unknown> | undefined)?.type === 'Identifier'
+			) {
+				const obj = n.object as unknown as { start: number }
+				edits.push({ start: obj.start, end: obj.start + name.length, text: newObj })
+			}
+			for (const v of Object.values(n)) {
+				if (Array.isArray(v)) {
+					for (const x of v) walk(x)
+				} else if (v !== null && typeof v === 'object') walk(v)
+			}
+		}
+		walk(ast)
+		if (edits.length === 0) return frag
+		// acorn offsets index into `(${frag})` — shift by -1.
+		edits.sort((a, b) => b.start - a.start)
+		let out = frag
+		for (const e of edits) {
+			out = out.slice(0, e.start - 1) + e.text + out.slice(e.end - 1)
+		}
+		return out
+	} catch {
+		// Unparseable fragments fail later with the expression error.
+		return frag
+	}
+}
+
+/**
+ * Transparent-identifier carry: after `from o in c.orders` with later outer
+ * refs, rows are `{ __outer, <inner> }`. Rewrite outer/inner member + bare
+ * refs onto the `__pair` scope (Array-only; Knex rejects selectMany earlier).
+ */
+function rewritePairFragment(frag: string, outerVar: string, innerVar: string): string {
+	let out = rewriteMemberPrefix(frag, outerVar, '__pair.__outer')
+	out = rewriteMemberPrefix(out, innerVar, `__pair.${innerVar}`)
+	out = rewriteBareIdent(out, outerVar, '__pair.__outer')
+	out = rewriteBareIdent(out, innerVar, `__pair.${innerVar}`)
+	return out
+}
+
+/**
+ * Group-key pushdown: `g.key` → `(keyExpr)` for `where` after
+ * `group ... into g` (AST-safe). Returns null when the fragment references
+ * the group any other way (bare `g`, `g.count()`, …) — those need HAVING.
+ */
+function rewriteGroupKeyRef(frag: string, alias: string, keyExpr: string): string | null {
+	try {
+		const ast = parse(`(${frag})`, { ecmaVersion: 2020 })
+		type Edit = { start: number; end: number; text: string }
+		const edits: Edit[] = []
+		let bad = false
+		const walk = (node: unknown): void => {
+			if (node === null || typeof node !== 'object' || bad) return
+			const n = node as Record<string, unknown>
+			if (n.type === 'Identifier' && (n.name as string) === alias) {
+				bad = true
+				return
+			}
+			if (
+				n.type === 'MemberExpression' &&
+				(n as unknown as { computed?: boolean }).computed !== true &&
+				(n.object as Record<string, unknown> | undefined)?.type === 'Identifier' &&
+				((n.object as Record<string, unknown>).name as string) === alias
+			) {
+				const prop = (n.property as Record<string, unknown> | undefined)?.type === 'Identifier'
+					? ((n.property as Record<string, unknown>).name as string)
+					: null
+				if (prop !== 'key') {
+					bad = true
+					return
+				}
+				const m = n as unknown as { start: number; end: number }
+				edits.push({ start: m.start, end: m.end, text: `(${keyExpr})` })
+				return
+			}
+			for (const v of Object.values(n)) {
+				if (Array.isArray(v)) {
+					for (const x of v) walk(x)
+				} else if (v !== null && typeof v === 'object') walk(v)
+			}
+		}
+		walk(ast)
+		if (bad) return null
+		if (edits.length === 0) return frag
+		edits.sort((a, b) => b.start - a.start)
+		let out = frag
+		for (const e of edits) {
+			out = out.slice(0, e.start - 1) + e.text + out.slice(e.end - 1)
+		}
+		return out
+	} catch {
+		return frag
+	}
 }
 
 /** True when `name` appears as a bare identifier in any later clause. */
@@ -889,7 +1241,7 @@ export function emitMethodCalls(analysis: LqAnalysis, markedBody: string, exprs:
 	}
 	let joinStash: EmitJoinStash | null = null
 	const groupKeys: { keyFrag: string; scopeVar: string; intoVar: string | null }[] = []
-	const clauses = parseLqBody(markedBody, exprs.length, 'v2').clauses
+	const clauses = parseLqBody(markedBody, exprs.length).clauses
 	for (let k = 0; k < analysis.ops.length; k++) {
 		const op = analysis.ops[k]
 		const clauseText = clauses[k + 1].text.trim()
@@ -1112,8 +1464,7 @@ function executeOps(
 	base: unknown,
 	ops: Record<string, unknown>[],
 	values: unknown[],
-	lets: Map<string, string>,
-	_version: string
+	lets: Map<string, string>
 ): unknown {
 	let current: unknown = base
 	let scope: string[] = []
@@ -1125,14 +1476,6 @@ function executeOps(
 		const type = op.type as string
 		const clauseIndex = op.clauseIndex as number
 		const text = op.text as string
-		const kind =
-			type === 'base' || type === 'selectMany' || type === 'leftJoin'
-				? 'from'
-				: type === 'selectInto'
-					? 'select'
-					: type === 'groupJoin'
-						? 'join'
-						: type
 		if (type === 'base') {
 			const srcIdx = op.srcIdx as number
 			const v = values[srcIdx]
@@ -1153,26 +1496,136 @@ function executeOps(
 		}
 		if (type === 'let') continue
 		if (type === 'where') {
-			const frag = applyLets(inlinePlaceholders(text, values, clauseIndex, 'where'), activeLets)
-			checkIdents(frag, new Set(scope), activeLets, new Set(), clauseIndex, 'where')
-			const lambda = makeLambda(scope.slice(0, 1).length === 1 ? [scope[0]] : scope, frag)
+			const rawFrag = inlinePlaceholders(text, values, clauseIndex, 'where')
+			// groupInto continuation: key-only `where g.key …` pushes down to
+			// the pre-group rows (WHERE, not HAVING). `current` is still the
+			// pre-group source: the group op only stashes its lambdas.
+			const groupOp = findGroupIntoOp(ops, op)
+			if (groupOp) {
+				const gk = groupOp.__groupInto as { elem: string; key: string; alias: string; scopeVar: string }
+				const expanded = applyLets(rawFrag, activeLets)
+				const rewritten = rewriteGroupKeyRef(expanded, gk.alias, gk.key)
+				if (rewritten === null)
+					fail(
+						clauseIndex,
+						'where',
+						text,
+						'`where` after `group ... into` supports only the group key (e.g. where g.key > 0) — ' +
+							'aggregates (g.count()) need HAVING: project with `select` first, or materialize with toArray()'
+					)
+				const pair = carriedPairFor(ops, op)
+				const scoped = pair ? rewritePairFragment(rewritten, pair.outer, pair.inner) : rewritten
+				checkIdents(
+					scoped,
+					new Set(pair ? ['__pair'] : [gk.scopeVar]),
+					activeLets,
+					new Set(),
+					clauseIndex,
+					'where'
+				)
+				const preLambda = makeLambda([pair ? '__pair' : gk.scopeVar], scoped)
+				try {
+					parsePredicate(preLambda as (item: never) => boolean)
+				} catch {
+					try {
+						parseScalarLambda(preLambda as (item: never) => unknown)
+					} catch (e) {
+						throw wrapParseError(e, clauseIndex, 'where', text)
+					}
+				}
+				current = callWhere(current, preLambda, clauseIndex, text)
+				continue
+			}
+			// pair-carry: `c.name` → `__pair.__outer.name`, `o.total` → `__pair.o.total`.
+			const pair = carriedPairFor(ops, op)
+			// `join … into g` keeps BOTH the outer var and the group alias
+			// live until `select` (C#). A `where` in between must reference
+			// only the outer var (group filters need HAVING: project first).
+			const joinIntoOuter = joinIntoOuterFor(ops, op)
+			if (joinIntoOuter) {
+				const fragOuter = applyLets(rawFrag, activeLets)
+				const intoAlias = (ops[ops.indexOf(op) - 1] as Record<string, unknown>).intoVar as string
+				checkIdents(fragOuter, new Set([joinIntoOuter, intoAlias]), activeLets, new Set(), clauseIndex, 'where')
+				if (mentionsIdent(fragOuter, intoAlias))
+					fail(
+						clauseIndex,
+						'where',
+						text,
+						'`where` between `join ... into` and `select` runs on the outer scope — ' +
+							'filter the group after the `select` (project with `select` first, or materialize with toArray() first)'
+					)
+				const outerLambda = makeLambda([joinIntoOuter], fragOuter)
+				try {
+					parsePredicate(outerLambda as (item: never) => boolean)
+				} catch (e) {
+					throw wrapParseError(e, clauseIndex, 'where', text)
+				}
+				// groupJoin stashes `current` as {__groupJoinPending}: unwrap
+				// the outer source, filter it, re-stash for the terminal select.
+				const stash = (current as Record<string, unknown>)?.__groupJoinPending as unknown as
+					| { current: unknown; realInner: unknown; ok: unknown; ik: unknown }
+					| undefined
+				if (stash) {
+					const filtered = callWhere(stash.current, outerLambda, clauseIndex, text)
+					;(op as Record<string, unknown>).__groupJoinFiltered = filtered
+					current = { __groupJoinPending: { ...stash, current: filtered } }
+				} else {
+					current = callWhere(current, outerLambda, clauseIndex, text)
+				}
+				continue
+			}
+			const frag = applyLets(pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag, activeLets)
+			const fragScope = pair ? ['__pair'] : scope
+			checkIdents(frag, new Set(fragScope), activeLets, new Set(), clauseIndex, 'where')
+			const lambda = makeLambda(fragScope.slice(0, 1).length === 1 ? [fragScope[0]] : fragScope, frag)
 			try {
 				parsePredicate(lambda as (item: never) => boolean)
-			} catch (e) {
-				throw wrapParseError(e, clauseIndex, 'where', text)
+			} catch {
+				// Scalar-continuation `where a > 25` (bare range var): the
+				// core scalar parser accepts single identifiers. Knex compiles
+				// scalar projections as `... as value`, so a post-projection
+				// bare-identifier WHERE would address a missing column.
+				try {
+					parseScalarLambda(lambda as (item: never) => unknown)
+				} catch (e) {
+					throw wrapParseError(e, clauseIndex, 'where', text)
+				}
+				if (providerOf(current) === 'knex') {
+					throw wrapParseError(
+						new Error(
+							'scalar `select ... into` continuations need the filter before the projection on Knex ' +
+								'(scalar projections alias to `value`): write `where` before the `select ... into`, or materialize with toArray() first'
+						),
+						clauseIndex,
+						'where',
+						text
+					)
+				}
 			}
 			current = callWhere(current, lambda, clauseIndex, text)
 			continue
 		}
 		if (type === 'orderby') {
 			const keys = op.keys as { key: string; descending: boolean }[]
-			keys.forEach((k, ki) => {
-				const frag = applyLets(
-					inlinePlaceholders(k.key, values, clauseIndex, 'orderby'),
-					activeLets
+			const groupOp = findGroupIntoOp(ops, op)
+			const scalarContinuation = selectIntoAlias(ops, op)
+			if (groupOp ?? scalarContinuation) {
+				// Non-goal (no HAVING/alias-order lowering): name the rewrite.
+				fail(
+					clauseIndex,
+					'orderby',
+					text,
+					'`orderby` after `... into` is not supported — order before the `into`, ' +
+						'or project with `select` then order, or materialize with toArray() first'
 				)
-				checkIdents(frag, new Set(scope), activeLets, new Set(), clauseIndex, 'orderby')
-				const lambda = makeLambda([scope[0]], frag)
+			}
+			const pair = carriedPairFor(ops, op)
+			const pairScope = pair ? ['__pair'] : scope
+			keys.forEach((k, ki) => {
+				const rawFrag = inlinePlaceholders(k.key, values, clauseIndex, 'orderby')
+				const frag = applyLets(pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag, activeLets)
+				checkIdents(frag, new Set(pairScope), activeLets, new Set(), clauseIndex, 'orderby')
+				const lambda = makeLambda([pairScope[0]], frag)
 				try {
 					parseScalarLambda(lambda as (item: never) => unknown)
 				} catch (e) {
@@ -1197,6 +1650,7 @@ function executeOps(
 			if (!scope.includes(outerVar))
 				fail(clauseIndex, 'from', text, `unknown range variable '${outerVar}'`)
 			const laterUsesOuter = opsAfterUse(ops, op, scope[0])
+			const paired = laterUsesOuter || pairCarryUsesOuter(ops, op, rangeVar)
 			const selLambda = makeLambda([scope[0]], `${scope[0]}.${member}`)
 			try {
 				parseScalarLambda(selLambda as (item: never) => unknown)
@@ -1211,13 +1665,20 @@ function executeOps(
 					'second `from` (selectMany) is not supported on Knex — use `join` or materialize with toArray() first'
 				)
 			}
-			if (laterUsesOuter) {
-				// tuple-carry: keep outer alive for later multi-var fragments
-				const carry = makeLambda(
-					[scope[0]],
-					`{ __outer: ${scope[0]}, ${rangeVar}: ${scope[0]}.${member} }`
-				)
-				current = callSelect(current, carry, clauseIndex, text)
+			if (paired) {
+				// transparent-identifier carry: flatten while keeping the outer
+				// alive — `selectMany(c => c.orders.map(o => ({__outer: c, o})))`.
+				// Array-only (Knex rejects second-`from` above): the Array
+				// provider executes lambdas natively, so `.map` needs only a
+				// syntax check, not the compilable-expression validation.
+				const carrySrc = `(${scope[0]}.${member} ?? []).map((${rangeVar}) => ({ __outer: ${scope[0]}, ${rangeVar}: ${rangeVar} }))`
+				try {
+					parse(`(${scope[0]}) => (${carrySrc})`, { ecmaVersion: 2020 })
+				} catch (e) {
+					throw wrapParseError(e, clauseIndex, 'from', text)
+				}
+				const carrySel = makeLambda([scope[0]], carrySrc)
+				current = callSelectMany(current, carrySel, clauseIndex, text)
 				scope = ['__pair']
 				;(op as Record<string, unknown>).__carried = true
 				;(op as Record<string, unknown>).__outerVar = outerVar
@@ -1231,14 +1692,10 @@ function executeOps(
 		if (type === 'join' || type === 'groupJoin') {
 			const rangeVar = op.rangeVar as string
 			const srcIdx = op.srcIdx as number
-			const outerKeyFrag = applyLets(
-				inlinePlaceholders(op.outerKey as string, values, clauseIndex, 'join'),
-				activeLets
-			)
-			const innerKeyFrag = applyLets(
-				inlinePlaceholders(op.innerKey as string, values, clauseIndex, 'join'),
-				activeLets
-			)
+			const rawOuter = inlinePlaceholders(op.outerKey as string, values, clauseIndex, 'join')
+			const rawInner = inlinePlaceholders(op.innerKey as string, values, clauseIndex, 'join')
+			const outerKeyFrag = applyLets(rawOuter, activeLets)
+			const innerKeyFrag = applyLets(rawInner, activeLets)
 			checkIdents(outerKeyFrag, new Set(scope), activeLets, new Set(), clauseIndex, 'join')
 			noMarkers(outerKeyFrag, clauseIndex, 'join')
 			noMarkers(innerKeyFrag, clauseIndex, 'join')
@@ -1272,6 +1729,9 @@ function executeOps(
 				;(op as Record<string, unknown>).__joinInner = rangeVar
 			} else {
 				current = callGroupJoin(current, innerVal, okLambda, ikLambda, clauseIndex, text)
+				// Outer scope stays live until `select` (C#): keep the outer
+				// var alongside the group alias; the terminal select consumes
+				// both via the fused groupJoin projection.
 				scope = [op.intoVar as string]
 				;(op as Record<string, unknown>).__groupJoinOuter = outerVar
 				;(op as Record<string, unknown>).__groupJoinInner = rangeVar
@@ -1321,17 +1781,16 @@ function executeOps(
 			continue
 		}
 		if (type === 'group') {
-			const elemFrag = applyLets(
-				inlinePlaceholders(op.element as string, values, clauseIndex, 'group'),
-				activeLets
-			)
-			const keyFrag = applyLets(
-				inlinePlaceholders(op.key as string, values, clauseIndex, 'group'),
-				activeLets
-			)
-			checkIdents(elemFrag, new Set(scope), activeLets, new Set(), clauseIndex, 'group')
-			checkIdents(keyFrag, new Set(scope), activeLets, new Set(), clauseIndex, 'group')
-			const keyLambda = makeLambda([scope[0]], keyFrag)
+			const rawElem = inlinePlaceholders(op.element as string, values, clauseIndex, 'group')
+			const rawKey = inlinePlaceholders(op.key as string, values, clauseIndex, 'group')
+			const pair = carriedPairFor(ops, op)
+			const elemFrag = applyLets(pair ? rewritePairFragment(rawElem, pair.outer, pair.inner) : rawElem, activeLets)
+			const keyFrag = applyLets(pair ? rewritePairFragment(rawKey, pair.outer, pair.inner) : rawKey, activeLets)
+			const keyScope = pair ? ['__pair'] : scope
+			const identScope = new Set(keyScope)
+			checkIdents(elemFrag, identScope, activeLets, new Set(), clauseIndex, 'group')
+			checkIdents(keyFrag, identScope, activeLets, new Set(), clauseIndex, 'group')
+			const keyLambda = makeLambda([keyScope[0]], keyFrag)
 			try {
 				parseValue(keyLambda as (item: never) => unknown)
 			} catch (e) {
@@ -1340,20 +1799,33 @@ function executeOps(
 			// element must reference scope (validated); keyLambda reuse for element when element is the range var
 			const intoVar = op.intoVar as string | null
 			// stash for select lowering
-			;(op as Record<string, unknown>).__scope = [...scope]
+			;(op as Record<string, unknown>).__scope = [...keyScope]
 			;(op as Record<string, unknown>).__keyLambda = keyLambda
-			current = { __groupPending: true, current, keyLambda, elemFrag, scope: [...scope] }
+			if (intoVar) {
+				;(op as Record<string, unknown>).__groupInto = {
+					elem: elemFrag,
+					key: keyFrag,
+					alias: intoVar,
+					scopeVar: keyScope[0],
+				}
+			}
+			// The real `groupBy` lowers at the terminal select; `current` keeps
+			// the pre-group source on `current` (NOT wrapped) so post-`into`
+			// key-only `where` still sees a `.where` chainable.
+			;(op as Record<string, unknown>).__pendingCurrent = current
 			if (intoVar) scope = [intoVar]
 			continue
 		}
 		if (type === 'selectInto') {
-			// `select <expr> into <g>`: project then reset scope to <g>
+			// `select <expr> into <g>`: project then reset scope to <g>.
 			const exprFrag = applyLets(
 				inlinePlaceholders(op.expr as string, values, clauseIndex, 'select'),
 				activeLets
 			)
-			checkIdents(exprFrag, new Set(scope), activeLets, new Set(), clauseIndex, 'select')
-			current = applySelect(current, exprFrag, scope, activeLets, clauseIndex, text, ops, op)
+			const pair = carriedPairFor(ops, op)
+			const scopedFrag = pair ? rewritePairFragment(exprFrag, pair.outer, pair.inner) : exprFrag
+			checkIdents(scopedFrag, new Set(pair ? ['__pair'] : scope), activeLets, new Set(), clauseIndex, 'select')
+			current = applySelect(current, scopedFrag, pair ? ['__pair'] : scope, activeLets, clauseIndex, text, ops, op)
 			scope = [op.intoVar as string]
 			continue
 		}
@@ -1364,15 +1836,23 @@ function executeOps(
 				scope = ['__grouprow']
 				continue
 			}
-			const exprFrag = applyLets(
-				inlinePlaceholders(text, values, clauseIndex, 'select'),
-				activeLets
+			const rawFrag = inlinePlaceholders(text, values, clauseIndex, 'select')
+			const pair = carriedPairFor(ops, op)
+			const exprFrag = applyLets(pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag, activeLets)
+			current = applySelect(
+				current,
+				exprFrag,
+				pair ? ['__pair'] : scope,
+				activeLets,
+				clauseIndex,
+				'select',
+				ops,
+				op
 			)
-			current = applySelect(current, exprFrag, scope, activeLets, clauseIndex, 'select', ops, op)
 			scope = ['__result']
 			continue
 		}
-		fail(clauseIndex, kind, text, `unsupported clause`)
+		fail(clauseIndex, 'select', text, `unsupported clause`)
 	}
 	return current
 }
@@ -1386,6 +1866,28 @@ function baseForProvider(
 	if (!b) return base
 	const v = values[(b as Record<string, unknown>).srcIdx as number]
 	return v ?? base
+}
+
+/**
+ * Nearest carried second-`from` (`__pair`) still live for this op: a
+ * `selectMany` with `__carried` and no terminal select/selectInto after it.
+ * Fragments addressing the outer/inner vars rewrite onto the pair scope.
+ */
+function carriedPairFor(
+	ops: Record<string, unknown>[],
+	cur: Record<string, unknown>
+): { outer: string; inner: string } | null {
+	const idx = ops.indexOf(cur)
+	for (let i = idx - 1; i >= 0; i--) {
+		const o = ops[i]
+		if ((o.type as string) === 'select' || (o.type as string) === 'selectInto') return null
+		if ((o.type as string) === 'selectMany' && (o as Record<string, unknown>).__carried)
+			return {
+				outer: (o as Record<string, unknown>).__outerVar as string,
+				inner: (o as Record<string, unknown>).__innerVar as string,
+			}
+	}
+	return null
 }
 
 function opsAfterUse(
@@ -1412,6 +1914,26 @@ function opsAfterUse(
 			}
 		}
 		if (hit) return true
+	}
+	return false
+}
+
+/**
+ * Pair-carry is also forced when the terminal `select` names the *inner*
+ * variable while scope is still `<outer>`-only (`select { c: c.name, ... }`
+ * with scope `c`): `opsAfterUse` sees the pre-carry scope only, so check
+ * the select fragment for the inner var directly.
+ */
+function pairCarryUsesOuter(
+	ops: Record<string, unknown>[],
+	selectManyOp: Record<string, unknown>,
+	innerVar: string
+): boolean {
+	const idx = ops.indexOf(selectManyOp)
+	for (let i = idx + 1; i < ops.length; i++) {
+		const o = ops[i]
+		if ((o.type as string) !== 'select') continue
+		if (mentionsIdent(((o.text as string) ?? '') as string, innerVar)) return true
 	}
 	return false
 }
@@ -1533,6 +2055,52 @@ function findPendingGroup(
 		if (ops[i].type === 'group' && !(ops[i] as Record<string, unknown>).__consumed)
 			return ops[i] as Record<string, unknown>
 		if (ops[i].type === 'select' || ops[i].type === 'selectInto') break
+	}
+	return null
+}
+
+/**
+ * Outer var of the nearest preceding `join … into g` still live for this op
+ * (the groupJoin fused at the terminal select, so `current` is the outer
+ * source). Null when no such join is pending.
+ */
+function joinIntoOuterFor(ops: Record<string, unknown>[], cur: Record<string, unknown>): string | null {
+	const idx = ops.indexOf(cur)
+	for (let i = idx - 1; i >= 0; i--) {
+		const o = ops[i]
+		if ((o.type as string) === 'select' || (o.type as string) === 'selectInto') return null
+		if ((o.type as string) === 'groupJoin') return (o as Record<string, unknown>).__outerVar as string
+	}
+	return null
+}
+
+/**
+ * Nearest preceding `select <expr> into g` whose continuation scope is still
+ * live for this op (no terminal `select` in between consumed it).
+ */
+function selectIntoAlias(ops: Record<string, unknown>[], cur: Record<string, unknown>): string | null {
+	const idx = ops.indexOf(cur)
+	for (let i = idx - 1; i >= 0; i--) {
+		const o = ops[i]
+		if (o.type === 'select') return null
+		if (o.type === 'selectInto') return (o as Record<string, unknown>).intoVar as string
+	}
+	return null
+}
+
+/**
+ * Nearest preceding `group ... into g` whose `into` scope is still live for
+ * this op (no `select`/`selectInto` in between consumed it).
+ */
+function findGroupIntoOp(
+	ops: Record<string, unknown>[],
+	cur: Record<string, unknown>
+): Record<string, unknown> | null {
+	const idx = ops.indexOf(cur)
+	for (let i = idx - 1; i >= 0; i--) {
+		const o = ops[i]
+		if (o.type === 'select' || o.type === 'selectInto') return null
+		if (o.type === 'group' && (o as Record<string, unknown>).intoVar) return o as Record<string, unknown>
 	}
 	return null
 }
@@ -1723,17 +2291,16 @@ function applyGroupSelect(
 ): unknown {
 	const clauseIndex = selectOp.clauseIndex as number
 	const text = selectOp.text as string
-	const pending = (
-		current as {
-			__groupPending: boolean
-			current: unknown
-			keyLambda: unknown
-			elemFrag: string
-			scope: string[]
-		}
-	).__groupPending
-		? (current as { current: unknown; keyLambda: unknown; elemFrag: string; scope: string[] })
-		: null
+	const pending =
+		(groupOp as Record<string, unknown>).__pendingCurrent !== undefined
+			? {
+					// `current` (not the stale stash): post-`into` key-only
+					// `where` narrows the pre-group rows before grouping.
+					current,
+					keyLambda: (groupOp as Record<string, unknown>).__keyLambda as unknown,
+					scope: ((groupOp as Record<string, unknown>).__scope as string[]) ?? _scope,
+				}
+			: null
 	if (!pending) throw wrapParseError(new Error('group state missing'), clauseIndex, 'select', text)
 	const gscope = pending.scope
 	const keyLambda = pending.keyLambda
@@ -1742,6 +2309,18 @@ function applyGroupSelect(
 	const intoVar = (groupOp as Record<string, unknown>).intoVar as string | null | undefined
 	const groupAlias = typeof intoVar === 'string' && intoVar !== '' ? intoVar : gscope[0]
 	const rawFrag0 = applyLets(inlinePlaceholders(text, values, clauseIndex, 'select'), lets)
+	const rewritten0 = rawFrag0.trim()
+	// Scalar group projection (`select g.key`) has no groupBy-result shape:
+	// project an object (`select { k: g.key }`) or materialize first.
+	if (!rewritten0.startsWith('{'))
+		throw wrapParseError(
+			new Error(
+				'scalar group projection is not supported: project an object literal (e.g. select { k: g.key }) or materialize with toArray() first'
+			),
+			clauseIndex,
+			'select',
+			text
+		)
 	const rewritten = rewriteGroupFragment(rawFrag0, groupAlias)
 	checkIdents(rewritten, new Set(['key', 'items']), new Map(), new Set(), clauseIndex, 'select')
 	const selSrc = `(key, items) => (${rewritten})`
@@ -1765,42 +2344,52 @@ function applyGroupSelect(
 }
 
 function rewriteGroupFragment(frag: string, alias: string): string {
-	// `g.count()` / `g.sum(...)` → `items.count()` etc.; `g.key` → `key`; `g.<col>` → `items`?? keep `key` only for .key
-	let out = frag
-	const masked = (): string => maskStrings(out)
-	const replaceMember = (obj: string, propMap: (prop: string) => string | null): void => {
-		const m = masked()
-		let res = ''
-		for (let i = 0; i < out.length; i++) {
+	// AST-safe: `g.count()` → `items.count()`, `g.key` → `key`;
+	// a bare `g` (Identifier) is left for checkIdents to reject.
+	try {
+		const ast = parse(`(${frag})`, { ecmaVersion: 2020 })
+		type Edit = { start: number; end: number; text: string }
+		const edits: Edit[] = []
+		const walk = (node: unknown, parent: unknown): void => {
+			if (node === null || typeof node !== 'object') return
+			const n = node as Record<string, unknown>
 			if (
-				out.startsWith(obj, i) &&
-				(i === 0 || !/[A-Za-z0-9_]/.test(out[i - 1])) &&
-				out[i + obj.length] === '.' &&
-				m[i] !== ' '
+				n.type === 'MemberExpression' &&
+				(n as unknown as { computed?: boolean }).computed !== true &&
+				(n.object as Record<string, unknown> | undefined)?.type === 'Identifier' &&
+				((n.object as Record<string, unknown>).name as string) === alias
 			) {
-				let j = i + obj.length + 1
-				let prop = ''
-				while (j < out.length && /[A-Za-z0-9_]/.test(out[j])) {
-					prop += out[j]
-					j++
+				const prop = (n.property as Record<string, unknown> | undefined)?.type === 'Identifier'
+					? ((n.property as Record<string, unknown>).name as string)
+					: null
+				const m = n as unknown as { start: number; end: number }
+				if (prop === 'key') edits.push({ start: m.start, end: m.end, text: 'key' })
+				else if (prop !== null)
+					edits.push({ start: (n.object as unknown as { start: number }).start, end: (n.object as unknown as { start: number }).start + alias.length, text: 'items' })
+				for (const v of Object.values(n)) {
+					if (Array.isArray(v)) {
+						for (const x of v) walk(x, node)
+					} else if (v !== null && typeof v === 'object') walk(v, node)
 				}
-				const mapped = propMap(prop)
-				if (mapped !== null) {
-					res += mapped
-					i = j - 1
-					continue
-				}
+				return
 			}
-			res += out[i]
+			for (const v of Object.values(n)) {
+				if (Array.isArray(v)) {
+					for (const x of v) walk(x, node)
+				} else if (v !== null && typeof v === 'object') walk(v, node)
+			}
 		}
-		out = res
+		walk(ast, null)
+		if (edits.length === 0) return frag
+		edits.sort((a, b) => b.start - a.start)
+		let out = frag
+		for (const e of edits) {
+			out = out.slice(0, e.start - 1) + e.text + out.slice(e.end - 1)
+		}
+		return out
+	} catch {
+		return frag
 	}
-	replaceMember(alias, (prop) => {
-		if (prop === 'key') return 'key'
-		return `items.${prop}`
-	})
-	// bare `key` stays; bare alias (group row) has no shape — leave for checkIdents to reject
-	return out
 }
 
 function rewriteFragment(frag: string, scope: string[], mapping: Record<string, string>): string {
@@ -1810,7 +2399,8 @@ function rewriteFragment(frag: string, scope: string[], mapping: Record<string, 
 		// mapping carried via op extras would be needed; generic: `x.` → `__pair.x.`? handled by caller lambdas.
 		return out
 	}
-	// join scope: `__join` means later fragments reference outer/inner vars → `__pair`-like `r.__outer`? For v1 no join; v2 single select fused so no post-join fragments except select (fused). Keep identity.
+	// join scope: `__join` means later fragments reference outer/inner vars;
+	// the terminal select is fused, so no post-join fragments except select. Keep identity.
 	for (const [from, to] of Object.entries(mapping)) {
 		if (from === '__outer' || from === '__inner' || from === '__group') continue
 		void from

@@ -58,7 +58,7 @@ export function findLqTemplates(source: string): { start: number; end: number; b
 /** Validate one template body with the SAME desugar path as the runtime. */
 function validateBody(body: string): void {
 	const { marked, count } = markSourcePlaceholders(body)
-	const parsed = parseLqBody(marked, count, 'v2')
+	const parsed = parseLqBody(marked, count)
 	const markerRe = /\0(\d+)\0/g
 	const sourceIdx = new Set<number>()
 	for (const clause of parsed.clauses) {
@@ -78,7 +78,7 @@ function validateBody(body: string): void {
 		}
 	}
 	const stubs: unknown[] = Array.from({ length: count }, (_, i) => (sourceIdx.has(i) ? [] : 0))
-	desugar(marked, stubs, 'v2').run()
+	desugar(marked, stubs).run()
 }
 
 export function validateSource(source: string, id: string): string[] {
@@ -105,7 +105,7 @@ export function compileBody(body: string): string | null {
 	if (!analysis) return null
 	try {
 		// Emitted lambdas must parse exactly as the runtime tag parses them.
-	desugar(marked, analysisPlaceholders(analysis, exprs.length), 'v2').run()
+	desugar(marked, analysisPlaceholders(analysis, exprs.length)).run()
 	} catch {
 		return null
 	}

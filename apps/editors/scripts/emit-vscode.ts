@@ -1,9 +1,8 @@
-/** node-only: write version-stamped generated/vscode-lq/ from grammar-def. */
+/** node-only: write the version-stamped editor VSCode artifact from grammar-def. */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { LQ_VERSION } from '../src/grammar-def'
-import { getTextMateGrammar } from '../src/grammars'
+import { getTextMateGrammar, LQ_VERSION } from '@linq.ts/lq/grammars'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'generated', 'vscode-lq')
@@ -18,6 +17,7 @@ writeFileSync(
 	JSON.stringify(
 		{
 			name: 'vscode-lq',
+			private: true,
 			version: LQ_VERSION,
 			contributes: {
 				grammars: [{ language: 'lq', scopeName: 'source.lq', path: './lq.tmLanguage.json' }],

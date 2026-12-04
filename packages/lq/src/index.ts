@@ -29,18 +29,14 @@ export function interleave(strings: TemplateStringsArray): string {
 }
 
 /** Validate-only entry used by the build plugin (no provider needed). */
-export function validateLqTemplate(
-	strings: TemplateStringsArray,
-	valuesLength: number,
-	version: 'v1' | 'v2' = 'v2'
-): void {
+export function validateLqTemplate(strings: TemplateStringsArray, valuesLength: number): void {
 	const body = interleave(strings)
-	parseLqBody(body, valuesLength, version)
+	parseLqBody(body, valuesLength)
 }
 
 function lqTag<Output = unknown>(strings: TemplateStringsArray, ...values: unknown[]): QuerySource<Output> {
 	const body = interleave(strings)
-	const plan = desugar<Output>(body, values, 'v2')
+	const plan = desugar<Output>(body, values)
 	return plan.run()
 }
 

@@ -2,9 +2,9 @@
 	"loader": "tsx",
 	"node-option": ["import=tsx"],
 	"extension": ["ts"],
-	"spec": "packages/**/tests/**/*.test.ts",
+	"spec": ["packages/**/tests/**/*.test.ts", "apps/**/tests/**/*.test.ts"],
 	"require": ["tsx"],
 	"recursive": true,
-	"watch-files": ["packages/**/src/**/*.ts", "packages/**/tests/**/*.ts"],
+	"watch-files": ["packages/**/src/**/*.ts", "packages/**/tests/**/*.ts", "apps/**/src/**/*.ts", "apps/**/tests/**/*.ts"],
 	"watch-ignore": ["node_modules"]
 }

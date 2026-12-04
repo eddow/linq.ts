@@ -53,4 +53,28 @@ describe('lq knex parity', () => {
 			[...rows].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
 		expect(sort(remote)).to.deep.equal(sort(local))
 	})
+	it('where after group into pushes the key filter down on both providers', async () => {
+		const users = provider.from<User>('users')
+		const remote = await lq<{
+			dept: string
+			n: number
+		}>`from u in ${users} group u by u.department into g where g.key != 'Finance' select { dept: g.key, n: g.count() }`.toArray()
+		const local = await lq<{
+			dept: string
+			n: number
+		}>`from u in ${arrayUsers} group u by u.department into g where g.key != 'Finance' select { dept: g.key, n: g.count() }`.toArray()
+		const sort = (rows: unknown[]) =>
+			[...rows].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
+		expect(sort(remote)).to.deep.equal(sort(local))
+	})
+	it('scalar select-into continuations need the filter first on Knex', async () => {
+		const users = provider.from<User>('users')
+		let err: unknown = null
+		try {
+			await lq`from u in ${users} select u.age into a where a > 25 select a`.toArray()
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error).message).to.match(/need the filter before the projection on Knex/)
+	})
 })
