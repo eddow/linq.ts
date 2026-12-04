@@ -2,7 +2,7 @@
 
 ## Context
 
-See proposal.md Why. Current `QuerySource`/`SubQuerySource` in `packages/core/src/query.ts`, in-memory execution in `array.ts`, SQL lowering in `packages/knex/src/engine.ts` + `index.ts`. Expression parsing (`parse.ts`/`nodes.ts`) handles single-param lambdas; indexed `(x, i)` and collection-returning `selectMany` lambdas are not parsed. `Input extends object` blocks scalar sequences.
+See proposal.md Why. Current `QuerySource`/`SubQuerySource` in `packages/core/src/query.ts`, in-memory execution in `array.ts`, SQL lowering in `packages/knex/src/engine.ts` + `index.ts`. Expression parsing (`parse.ts`/`nodes.ts`) handles single-param lambdas; indexed `(x, i)` and collection-returning `selectMany` lambdas are not parsed. `Entry extends object` blocks scalar sequences.
 
 ## Goals / Non-Goals
 
@@ -17,7 +17,7 @@ See proposal.md Why. Current `QuerySource`/`SubQuerySource` in `packages/core/sr
 - Set ops map to SQL set ops (`UNION` dedup, `UNION ALL` for `concat`, `INTERSECT`, `EXCEPT`); `*By` variants lower to `SELECT DISTINCT ON(key)/GROUP BY key` subquery then join back. Alternative client-side dedup rejected — breaks single-statement parity assertions.
 - `selectMany` over SQL only for table-valued inners (join-backed); nested in-memory arrays reject explicitly on Knex.
 - `groupJoin` = `LEFT JOIN + GROUP BY` single statement; `group` param compiles to same `AggIR` path as `groupBy` items.
-- Relax generic to `Input` (not `extends object`) on `QuerySource`/`from`; Knex `select` of scalars projects single aliased column.
+- Relax generic to `Entry` (not `extends object`) on `QuerySource`/`from`; Knex `select` of scalars projects single aliased column.
 - Indexed lambdas: extend `parseOneParamLambda` to `parseUpToTwoParamLambda`, index only valid post-ordering (document `ROW_NUMBER()` vs reject per dialect).
 
 ## Risks / Trade-offs

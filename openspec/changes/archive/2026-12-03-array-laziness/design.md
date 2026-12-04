@@ -2,7 +2,7 @@
 
 ## Context
 
-See proposal.md. `ArraySubQuerySource` holds `source:Input[]` + `orders/skipCount/takeCount/distinctFlag`; `where/select` call `realized()` eagerly. `BaseQuerySource` contract needs no change. Analysis gate: benchmark before rewrite.
+See proposal.md. `ArraySubQuerySource` holds `source:Entry[]` + `orders/skipCount/takeCount/distinctFlag`; `where/select` call `realized()` eagerly. `BaseQuerySource` contract needs no change. Analysis gate: benchmark before rewrite.
 
 ## Goals / Non-Goals
 
@@ -11,7 +11,7 @@ See proposal.md. `ArraySubQuerySource` holds `source:Input[]` + `orders/skipCoun
 
 ## Decisions
 
-- Pipeline as generator chain over `Iterable<Input>` root: `where` yields matches, `select` yields mapped, `skip/take` count while pulling, `distinct` holds `Set<stableKey>` while pulling, `orderBy` buffers+sorts (unavoidable), `join` builds inner hash once per enumeration, `groupBy` consumes fully then yields groups. Alternative (keep arrays + dirty-flag pending list) rejected — same bugs recur.
+- Pipeline as generator chain over `Iterable<Entry>` root: `where` yields matches, `select` yields mapped, `skip/take` count while pulling, `distinct` holds `Set<stableKey>` while pulling, `orderBy` buffers+sorts (unavoidable), `join` builds inner hash once per enumeration, `groupBy` consumes fully then yields groups. Alternative (keep arrays + dirty-flag pending list) rejected — same bugs recur.
 - `orderBy` resets chain, `thenBy` appends — same API, stages replace stored `orders` list consumed at pull time.
 - `select` MUST carry forward pending order/skip/take/distinct as upstream stages, not reset them (fixes current reset vs double-apply asymmetry: today `where` keeps + reapplies, `select` drops).
 - Terminals: `toArray` drains, `first` pulls 1, `take(n)` caps pull, `count(any)` early-exits on first match, `all` early-exits on first failure, `aggregate` folds while pulling.

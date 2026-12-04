@@ -3,7 +3,7 @@ import { type AnalyzedObject, DbObject, type DbValue, DbVariable } from './lx-ty
 import { parseExpression, parseLambdaBody, toDbValue } from './nodes'
 import type { SyncQuerySource } from './query'
 
-export function parseObject<Input, Output>(selector: (item: Input) => Output): DbObject<Output> {
+export function parseObject<Entry, Output>(selector: (entry: Entry) => Output): DbObject<Output> {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -36,7 +36,7 @@ export function parseObject<Input, Output>(selector: (item: Input) => Output): D
 	return new DbObject<Output>(properties as AnalyzedObject<Output>)
 }
 
-export function parsePredicate<Input>(predicate: (item: Input) => boolean): DbValue {
+export function parsePredicate<Entry>(predicate: (entry: Entry) => boolean): DbValue {
 	const source = predicate.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -78,8 +78,8 @@ function scopeSentinel(scope: ParseScope): DbVariable {
 	return new DbVariable(scope === 'outer' ? '__outer' : '__inner', {})
 }
 
-export function parseValue<Input, Output>(
-	selector: (item: Input) => Output,
+export function parseValue<Entry, Output>(
+	selector: (entry: Entry) => Output,
 	scope?: ParseScope
 ): DbValue {
 	const source = selector.toString()
@@ -189,8 +189,8 @@ export function parseJoinResult<Outer, Inner, Result>(
 	return new DbObject<Result>(properties as AnalyzedObject<Result>)
 }
 
-export function parseGroupResult<Input, Key, Result>(
-	resultSelector: (key: Key, items: SyncQuerySource<Input>) => Result
+export function parseGroupResult<Entry, Key, Result>(
+	resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result
 ): DbObject<Result> {
 	const source = resultSelector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -210,7 +210,7 @@ export function parseGroupResult<Input, Key, Result>(
 	// Get the function parameters
 	const params = functionNode.params
 	if (params.length !== 2) {
-		throw new Error('Expected exactly two parameters: key and items')
+		throw new Error('Expected exactly two parameters: key and entries')
 	}
 
 	const keyParam = params[0]
@@ -224,7 +224,7 @@ export function parseGroupResult<Input, Key, Result>(
 	const expr = functionNode.body
 	const properties: Record<string, DbValue> = {}
 
-	// `key` → group key, `items` → aggregate sentinel (see nodes.ts capture).
+	// `key` → group key, `entries` → aggregate sentinel (see nodes.ts capture).
 	const groupVarMap: Record<string, DbValue> = {
 		[keyParam.name]: new DbVariable('__key', {}),
 		[itemsParam.name]: new DbVariable('__items', {}),
@@ -235,7 +235,7 @@ export function parseGroupResult<Input, Key, Result>(
 			const key =
 				prop.key.type === 'Identifier' ? prop.key.name : String((prop.key as Literal).value)
 
-			// Parse the value expression, replacing references to key and items parameters
+			// Parse the value expression, replacing references to key and entries parameters
 			const valueExpr = prop.value as Expression
 			const parsedValue = toDbValue(parseExpression(valueExpr, groupVarMap), {})
 
@@ -300,7 +300,7 @@ export function parseGroupJoinResult<Outer, Inner, Result>(
 }
 
 /** Parse a scalar (non-object) selector: `u => u.age + 1` or `u => ({...})` leaves. */
-export function parseScalarLambda<Input, Output>(selector: (item: Input) => Output): DbValue {
+export function parseScalarLambda<Entry, Output>(selector: (entry: Entry) => Output): DbValue {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 	let fn = ast.body[0] as any
@@ -325,7 +325,7 @@ export function parseScalarLambda<Input, Output>(selector: (item: Input) => Outp
 
 export function parseUpToTwoParams(arg: any, what: string): { params: string[]; body: Expression } {
 	if (arg?.type !== 'ArrowFunctionExpression' && arg?.type !== 'FunctionExpression')
-		throw new Error(`Unsupported call: '${what}' takes a (item[, index]) => ... selector`)
+		throw new Error(`Unsupported call: '${what}' takes a (entry[, index]) => ... selector`)
 	if (
 		arg.params.length < 1 ||
 		arg.params.length > 2 ||

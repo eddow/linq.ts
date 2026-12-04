@@ -14,11 +14,11 @@ describe('query-language-parity: groupBy subqueries', () => {
 				.from<SalaryUser>('staff')
 				.groupBy(
 					(u) => u.department,
-					(key, items) => ({
+					(key, entries) => ({
 						department: key,
-						headcount: items.count(),
-						seniors: items.count((i) => i.age >= 30),
-						payroll: items.sum((i) => i.salary),
+						headcount: entries.count(),
+						seniors: entries.count((i) => i.age >= 30),
+						payroll: entries.sum((i) => i.salary),
 					})
 				)
 				.toArray()
@@ -27,11 +27,11 @@ describe('query-language-parity: groupBy subqueries', () => {
 			await fromArray(arrayStaff)
 				.groupBy(
 					(u) => u.department,
-					(key, items) => ({
+					(key, entries) => ({
 						department: key,
-						headcount: items.count(),
-						seniors: items.count((i: SalaryUser) => i.age >= 30),
-						payroll: items.sum((i: SalaryUser) => i.salary),
+						headcount: entries.count(),
+						seniors: entries.count((i: SalaryUser) => i.age >= 30),
+						payroll: entries.sum((i: SalaryUser) => i.salary),
 					})
 				)
 				.toArray()
@@ -50,18 +50,18 @@ describe('query-language-parity: groupBy subqueries', () => {
 			.from<SalaryUser>('staff')
 			.groupBy(
 				(u) => u.department,
-				(key, items) => ({
+				(key, entries) => ({
 					department: key,
-					seniorPay: items.where((i) => i.age >= 30).sum((i) => i.salary),
+					seniorPay: entries.where((i) => i.age >= 30).sum((i) => i.salary),
 				})
 			)
 			.toArray()
 		const local = await fromArray(arrayStaff)
 			.groupBy(
 				(u) => u.department,
-				(key, items) => ({
+				(key, entries) => ({
 					department: key,
-					seniorPay: items.where((i: SalaryUser) => i.age >= 30).sum((i: SalaryUser) => i.salary),
+					seniorPay: entries.where((i: SalaryUser) => i.age >= 30).sum((i: SalaryUser) => i.salary),
 				})
 			)
 			.toArray()
@@ -73,20 +73,20 @@ describe('query-language-parity: groupBy subqueries', () => {
 			.from<SalaryUser>('staff')
 			.groupBy(
 				(u) => Math.floor(u.age / 10) * 10,
-				(key, items) => ({
+				(key, entries) => ({
 					decade: key,
-					headcount: items.count(),
-					payroll: items.sum((i) => i.salary),
+					headcount: entries.count(),
+					payroll: entries.sum((i) => i.salary),
 				})
 			)
 			.toArray()
 		const local = await fromArray(arrayStaff)
 			.groupBy(
 				(u) => Math.floor(u.age / 10) * 10,
-				(key, items) => ({
+				(key, entries) => ({
 					decade: key,
-					headcount: items.count(),
-					payroll: items.sum((i: SalaryUser) => i.salary),
+					headcount: entries.count(),
+					payroll: entries.sum((i: SalaryUser) => i.salary),
 				})
 			)
 			.toArray()

@@ -23,7 +23,7 @@ execute it.
 ### Requirement: Placeholder roles and provider inference
 
 The system SHALL require `in ${src}` sources to be exactly one `${...}` placeholder
-with `src: Input[] | SubQuerySource<Input> | QuerySource<Input>`; the base chain
+with `src: Entry[] | SubQuerySource<Entry> | QuerySource<Entry>`; the base chain
 is the given query when a (sub)query source is passed, otherwise an Array query
 over the rows. Value placeholders in predicate/projection position SHALL bind as
 parameters (never text-interpolated).

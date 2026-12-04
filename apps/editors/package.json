@@ -37,6 +37,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@linq.ts/lq": "workspace:*"
+    "@linq.ts/lq": "workspace:*",
+    "acorn": "^8.19.0"
   }
 }

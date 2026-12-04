@@ -111,7 +111,7 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 					from(users)
 						.groupBy(
 							(u) => u.deptId,
-							(key, items) => ({ dept: key, n: items.count() })
+							(key, entries) => ({ dept: key, n: entries.count() })
 						)
 						.toArray()
 				)

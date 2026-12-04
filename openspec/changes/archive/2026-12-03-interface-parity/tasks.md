@@ -23,4 +23,4 @@
 - [x] 4.1 Implement `selectMany`/`groupJoin` on Array with lazy group subqueries and verify groupjoin tests pass
 - [x] 4.2 Lower Knex groupJoin to LEFT JOIN + GROUP BY reusing AggIR path and verify one-statement parity
 - [x] 4.3 Add `range/repeat/empty`, `aggregate/aggregateBy/longCount`, parameterless + `minBy/maxBy` on both providers and verify generation-aggregate parity tests pass
-- [x] 4.4 Relax `Input extends object` to scalars, update docs operator tables, and verify full `pnpm build && pnpm test` green
+- [x] 4.4 Relax `Entry extends object` to scalars, update docs operator tables, and verify full `pnpm build && pnpm test` green

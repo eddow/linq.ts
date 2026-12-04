@@ -34,7 +34,7 @@ inside the string (method syntax outside, C#-faithful).
    `u => (<frag>)` source and fed to existing `parsePredicate`/`parseObject`/
    `parseScalarLambda`/`parseValue(scope)` — no new expression compiler, Knex
    lowering untouched, boolean PUA round-trip inherited.
-4. **Values-dictate-provider (option A).** `Input[]` → Array chain;
+4. **Values-dictate-provider (option A).** `Entry[]` → Array chain;
    `QuerySource`/`SubQuerySource` → continue its chain (enables composition over
    existing queries); mixed-provider errors unchanged. `lq.for(provider)` deferred.
 5. **`let` by inline expansion; `DefaultIfEmpty` by special-case.** Inline `let`

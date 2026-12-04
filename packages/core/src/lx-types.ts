@@ -37,8 +37,8 @@ export abstract class DbValue {
 }
 
 // TODO: finish and use type inference + checking
-export class DbObject<Input> extends DbValue {
-	constructor(public readonly properties: AnalyzedObject<Input>) {
+export class DbObject<Entry> extends DbValue {
+	constructor(public readonly properties: AnalyzedObject<Entry>) {
 		super()
 	}
 	get type(): DbType {
@@ -55,8 +55,8 @@ export class TypeMismatchError extends Error {
 	}
 }
 
-export class DbAtom<Input extends LxAtom> extends DbValue {
-	constructor(public readonly value: Input) {
+export class DbAtom<Entry extends LxAtom> extends DbValue {
+	constructor(public readonly value: Entry) {
 		super()
 	}
 	get type(): DbType {
@@ -174,8 +174,8 @@ export class DbOperator<Op extends string> extends DbValue {
 		}
 	}
 }
-export type AnalyzedObject<Input> = {
-	[K in keyof Input]: DbValue
+export type AnalyzedObject<Entry> = {
+	[K in keyof Entry]: DbValue
 }
 
 export const lxOperators = {

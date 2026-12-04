@@ -5,9 +5,9 @@ describe('Grouping', () => {
 	it('should group users by department', async () => {
 		const query = provider.from<User>('users').groupBy(
 			(user) => user.department,
-			(key, items) => ({
+			(key, entries) => ({
 				department: key,
-				count: items.count(),
+				count: entries.count(),
 			})
 		)
 		const results = await query.toArray()
@@ -19,9 +19,9 @@ describe('Grouping', () => {
 	it('should group and aggregate user ages', async () => {
 		const query = provider.from<User>('users').groupBy(
 			(user) => user.department,
-			(key, items) => ({
+			(key, entries) => ({
 				department: key,
-				averageAge: items.avg((user) => user.age),
+				averageAge: entries.avg((user) => user.age),
 			})
 		)
 		const results = await query.toArray()

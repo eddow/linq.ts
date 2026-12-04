@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: DefaultIfEmpty fallback
-The system SHALL provide `defaultIfEmpty(dft?)` returning a `QuerySource<Input>` / `SubQuerySource<Input>` that yields the source rows unchanged when non-empty, otherwise yields `[dft]` if provided or `[]` when omitted.
+The system SHALL provide `defaultIfEmpty(dft?)` returning a `QuerySource<Entry>` / `SubQuerySource<Entry>` that yields the source rows unchanged when non-empty, otherwise yields `[dft]` if provided or `[]` when omitted.
 
 #### Scenario: Non-empty passes through
 - **WHEN** running `from([1,2]).defaultIfEmpty(99).toArray()`

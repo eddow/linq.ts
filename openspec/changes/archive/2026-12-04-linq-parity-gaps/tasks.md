@@ -2,7 +2,7 @@
 
 ## 1. Interfaces (`query.ts`)
 
-- [x] 1.1 Change `defaultIfEmpty` to `defaultIfEmpty(dft?: Input): QuerySource<Input>` (+ `SubQuerySource` sync) and add `average/toDictionary/toLookup/toHashSet/toList/cast/ofType/countBy/order/orderDescending` + optional `comparer` on `distinctBy/unionBy/intersectBy/exceptBy/groupBy/aggregateBy`, verified by `tsc --noEmit` on `packages/core`.
+- [x] 1.1 Change `defaultIfEmpty` to `defaultIfEmpty(dft?: Entry): QuerySource<Entry>` (+ `SubQuerySource` sync) and add `average/toDictionary/toLookup/toHashSet/toList/cast/ofType/countBy/order/orderDescending` + optional `comparer` on `distinctBy/unionBy/intersectBy/exceptBy/groupBy/aggregateBy`, verified by `tsc --noEmit` on `packages/core`.
 - [x] 1.2 Add `BaseQuerySource` defaults for `average` (forward to `avg`), `toList` (forward to `toArray`), `order/orderDescending` (via `orderByInternal(x=>x)`), verified by typecheck.
 
 ## 2. Array provider (`array.ts`)

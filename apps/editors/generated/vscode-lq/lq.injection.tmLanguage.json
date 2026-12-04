@@ -11,16 +11,44 @@
     "templateBody": {
       "patterns": [
         {
+          "match": "'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"|`(?:[^`\\\\]|\\\\.)*`",
+          "name": "string.quoted.lq"
+        },
+        {
           "match": "\\$\\{[^}]*\\}",
           "name": "variable.other.placeholder.lq"
         },
         {
-          "match": "\\b(from|where|orderby|select|join|group|let)\\b",
+          "match": "\\.(count|sum|avg|min|max|where|toUpperCase|toLowerCase|startsWith|endsWith|contains|concat|replace|substring|indexOf|length|trim|DefaultIfEmpty|isEmpty|isNullOrEmpty|isNull|isNotNull|like|floor|ceil|round|abs)\\b(?=\\s*\\()",
+          "name": "entity.name.function.lq"
+        },
+        {
+          "match": "(?<![.A-Za-z0-9_])\\b(from|where|orderby|select|join|group|let)\\b",
           "name": "keyword.clause.lq"
         },
         {
-          "match": "\\b(in|on|equals|by|into|ascending|descending)\\b",
+          "match": "(?<![.A-Za-z0-9_])\\b(in|on|equals|by|into|ascending|descending)\\b",
           "name": "keyword.contextual.lq"
+        },
+        {
+          "match": "\\.([A-Za-z_][A-Za-z0-9_]*)",
+          "name": "variable.other.property.lq"
+        },
+        {
+          "match": "\\b(true|false|null|undefined|NaN|Infinity)\\b",
+          "name": "constant.language.lq"
+        },
+        {
+          "match": "\\b\\d+(?:\\.\\d+)?\\b",
+          "name": "constant.numeric.lq"
+        },
+        {
+          "match": "\\?\\?|&&|\\|\\||===|!==|==|!=|<=|>=|<|>|=|\\+|-|\\*|/|%|!|\\?|:",
+          "name": "keyword.operator.lq"
+        },
+        {
+          "match": "[{}(),:;\\[\\]]",
+          "name": "punctuation.definition.lq"
         }
       ]
     }

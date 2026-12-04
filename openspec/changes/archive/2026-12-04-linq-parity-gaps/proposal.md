@@ -6,7 +6,7 @@ PARITY-GAPS review found `linq.ts` covers ~45/60 `System.Linq.Enumerable` operat
 
 ## What Changes
 
-- **BREAKING**: `defaultIfEmpty(dft?)` returns `QuerySource<Input>` (chainable sequence) instead of `Promise<Input>`; empty sequence yields `[dft]` or `[]`.
+- **BREAKING**: `defaultIfEmpty(dft?)` returns `QuerySource<Entry>` (chainable sequence) instead of `Promise<Entry>`; empty sequence yields `[dft]` or `[]`.
 - Add materializers `toDictionary(keySel, elementSel?)`, `toLookup(keySel, elementSel?)`, `toHashSet()`, `toList()` on `QuerySource` + `SubQuerySource`.
 - Add `average(selector?)` alias for `avg`; add `countBy(keySel)` shortcut.
 - Add `cast/map` + `ofType(typeGuard)` for type filter/cast (Array full; Knex documents unsupported).

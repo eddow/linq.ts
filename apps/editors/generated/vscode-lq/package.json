@@ -1,6 +1,6 @@
 {
   "name": "vscode-lq",
-  "displayName": "LQ — LINQ for TypeScript",
+  "displayName": "linq.ts — LQ DSL",
   "description": "TextMate colouring + TS Server diagnostics for lq templates.",
   "publisher": "linq-ts",
   "version": "0.1.0",
@@ -8,7 +8,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/eddow/linx.git"
+    "url": "https://github.com/eddow/linq.ts.git"
   },
   "engines": {
     "vscode": "^1.85.0"

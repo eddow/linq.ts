@@ -23,10 +23,10 @@ describe('GroupBy', () => {
 			const results = await from(users)
 				.groupBy(
 					(u) => u.department,
-					(key, items) => ({
+					(key, entries) => ({
 						department: key,
-						count: items.count(),
-						averageAge: items.avg((item) => item.age),
+						count: entries.count(),
+						averageAge: entries.avg((entry) => entry.age),
 					})
 				)
 				.toArray()
@@ -42,10 +42,10 @@ describe('GroupBy', () => {
 			const results = await from(users)
 				.groupBy(
 					(u) => Math.floor(u.age / 10) * 10,
-					(key, items) => ({
+					(key, entries) => ({
 						ageRange: `${key}-${key + 9}`,
-						count: items.count(),
-						totalSalary: items.sum((item) => item.salary),
+						count: entries.count(),
+						totalSalary: entries.sum((entry) => entry.salary),
 					})
 				)
 				.toArray()
@@ -62,11 +62,11 @@ describe('GroupBy', () => {
 			const results = await from(users)
 				.groupBy(
 					(u) => ({ department: u.department, ageRange: Math.floor(u.age / 10) * 10 }),
-					(key, items) => ({
+					(key, entries) => ({
 						department: key.department,
 						ageRange: `${key.ageRange}-${key.ageRange + 9}`,
-						count: items.count(),
-						averageSalary: items.avg((item) => item.salary),
+						count: entries.count(),
+						averageSalary: entries.avg((entry) => entry.salary),
 					})
 				)
 				.toArray()
@@ -84,9 +84,9 @@ describe('GroupBy', () => {
 			const results = await from(users)
 				.groupBy(
 					(u) => u.age > 100,
-					(key, items) => ({
+					(key, entries) => ({
 						isSenior: key,
-						count: items.count(),
+						count: entries.count(),
 					})
 				)
 				.toArray()

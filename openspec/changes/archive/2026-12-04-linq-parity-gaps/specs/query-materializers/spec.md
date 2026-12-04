@@ -18,7 +18,7 @@ The system SHALL provide `toDictionary(keySel, elementSel?)` returning `Promise<
 - **THEN** values are the projected names.
 
 ### Requirement: ToList ToHashSet Cast OfType
-The system SHALL provide `toList()` (alias of `toArray`), `toHashSet()` (`Promise<Set<Input>>` by `stableKey` value equality), `cast<Output>(fn)` (map with a cast fn), and `ofType<Output>(guard)` (filter by type-guard predicate).
+The system SHALL provide `toList()` (alias of `toArray`), `toHashSet()` (`Promise<Set<Entry>>` by `stableKey` value equality), `cast<Output>(fn)` (map with a cast fn), and `ofType<Output>(guard)` (filter by type-guard predicate).
 
 #### Scenario: Set and type filter
 - **WHEN** running `from([1,2,2,3]).toHashSet()` and `from(mixed).ofType((x): x is string => typeof x === 'string')`

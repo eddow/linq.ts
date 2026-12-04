@@ -548,7 +548,7 @@ export interface KnexQueryState<_Input> {
 }
 
 /** Fresh state for a `from(table)` root (no paging/ordering/distinct/joins yet). */
-export function initialKnexState<Input>(knex: Knex, tableName: string): KnexQueryState<Input> {
+export function initialKnexState<Entry>(knex: Knex, tableName: string): KnexQueryState<Entry> {
 	return {
 		query: knex(tableName),
 		tableName,
@@ -588,8 +588,8 @@ export interface KnexGroupJoinSpec {
  * `groupJoin(inner, outerKey, innerKey, result)` for Knex: one statement.
  * `LEFT JOIN <inner> AS <alias> ON <outerKey> = <innerKey>`, `GROUP BY` the
  * outer key expression, outer (non-grouped) columns via `MIN()` (constant
- * within a group), and `g` items aggregates (`count/sum/avg/min/max`,
- * incl. `items.where(..)` filters) via `COUNT(CASE...)`/`SUM(CASE...)`.
+ * within a group), and `g` entries aggregates (`count/sum/avg/min/max`,
+ * incl. `entries.where(..)` filters) via `COUNT(CASE...)`/`SUM(CASE...)`.
  * Only the documented shape is supported; anything else throws explicitly.
  */
 export function toKnexGroupJoin(
@@ -698,7 +698,7 @@ export function toKnexGroupBy<_Input, _Key, Result extends object>(
 				bindings.push(keyColumn, alias)
 				continue
 			}
-			// `items.count/sum/avg/min/max(...)` (+ optional `where` filters).
+			// `entries.count/sum/avg/min/max(...)` (+ optional `where` filters).
 			if (value instanceof DbOperator) {
 				const lowered = lowerGroupAggregate(value, alias)
 				if (lowered) {
@@ -724,7 +724,7 @@ export function toKnexGroupBy<_Input, _Key, Result extends object>(
 				}
 			}
 			throw new Error(
-				`Unsupported groupBy projection '${alias}': only the key, key-derived expressions, and items.count/sum/avg/min/max are supported.`
+				`Unsupported groupBy projection '${alias}': only the key, key-derived expressions, and entries.count/sum/avg/min/max are supported.`
 			)
 		}
 

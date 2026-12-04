@@ -1355,7 +1355,7 @@ export function emitMethodCalls(analysis: LqAnalysis, markedBody: string, exprs:
 				const alias = pendingGroup.intoVar ?? pendingGroup.scopeVar
 				const rewritten = rewriteGroupAlias(sel, alias)
 				parts.push(
-					`.groupBy((${pendingGroup.scopeVar}) => (${gk.keyFrag}), (key, items) => (${rewritten}))`
+					`.groupBy((${pendingGroup.scopeVar}) => (${gk.keyFrag}), (key, entries) => (${rewritten}))`
 				)
 				scope = ['__grouprow']
 				continue
@@ -1409,7 +1409,7 @@ function findPendingGroupOp(
 	return null
 }
 
-/** Rewrite `alias.key` → `key`, `alias.<agg>` → `items.<agg>` for group selects. */
+/** Rewrite `alias.key` → `key`, `alias.<agg>` → `entries.<agg>` for group selects. */
 function rewriteGroupAlias(frag: string, alias: string): string {
 	const out = frag
 	const masked = maskStrings(out)
@@ -1427,7 +1427,7 @@ function rewriteGroupAlias(frag: string, alias: string): string {
 				prop += out[j]
 				j++
 			}
-			res += prop === 'key' ? 'key' : `items.${prop}`
+			res += prop === 'key' ? 'key' : `entries.${prop}`
 			i = j - 1
 			continue
 		}
@@ -1505,7 +1505,7 @@ function executeOps(
 					clauseIndex,
 					'from',
 					text,
-					`source \${${srcIdx}} must be Input[] | SubQuerySource | QuerySource (got ${describeValue(v)})`
+					`source \${${srcIdx}} must be Entry[] | SubQuerySource | QuerySource (got ${describeValue(v)})`
 				)
 			}
 			continue
@@ -1546,10 +1546,10 @@ function executeOps(
 				)
 				const preLambda = makeLambda([pair ? '__pair' : gk.scopeVar], scoped)
 				try {
-					parsePredicate(preLambda as (item: never) => boolean)
+					parsePredicate(preLambda as (entry: never) => boolean)
 				} catch {
 					try {
-						parseScalarLambda(preLambda as (item: never) => unknown)
+						parseScalarLambda(preLambda as (entry: never) => unknown)
 					} catch (e) {
 						throw wrapParseError(e, clauseIndex, 'where', text)
 					}
@@ -1584,7 +1584,7 @@ function executeOps(
 					)
 				const outerLambda = makeLambda([joinIntoOuter], fragOuter)
 				try {
-					parsePredicate(outerLambda as (item: never) => boolean)
+					parsePredicate(outerLambda as (entry: never) => boolean)
 				} catch (e) {
 					throw wrapParseError(e, clauseIndex, 'where', text)
 				}
@@ -1613,14 +1613,14 @@ function executeOps(
 				frag
 			)
 			try {
-				parsePredicate(lambda as (item: never) => boolean)
+				parsePredicate(lambda as (entry: never) => boolean)
 			} catch {
 				// Scalar-continuation `where a > 25` (bare range var): the
 				// core scalar parser accepts single identifiers. Knex compiles
 				// scalar projections as `... as value`, so a post-projection
 				// bare-identifier WHERE would address a missing column.
 				try {
-					parseScalarLambda(lambda as (item: never) => unknown)
+					parseScalarLambda(lambda as (entry: never) => unknown)
 				} catch (e) {
 					throw wrapParseError(e, clauseIndex, 'where', text)
 				}
@@ -1664,7 +1664,7 @@ function executeOps(
 				checkIdents(frag, new Set(pairScope), activeLets, new Set(), clauseIndex, 'orderby')
 				const lambda = makeLambda([pairScope[0]], frag)
 				try {
-					parseScalarLambda(lambda as (item: never) => unknown)
+					parseScalarLambda(lambda as (entry: never) => unknown)
 				} catch (e) {
 					throw wrapParseError(e, clauseIndex, 'orderby', text)
 				}
@@ -1690,7 +1690,7 @@ function executeOps(
 			const paired = laterUsesOuter || pairCarryUsesOuter(ops, op, rangeVar)
 			const selLambda = makeLambda([scope[0]], `${scope[0]}.${member}`)
 			try {
-				parseScalarLambda(selLambda as (item: never) => unknown)
+				parseScalarLambda(selLambda as (entry: never) => unknown)
 			} catch (e) {
 				throw wrapParseError(e, clauseIndex, 'from', text)
 			}
@@ -1750,12 +1750,12 @@ function executeOps(
 			const okLambda = makeScopedLambda(outerVar, outerKeyFrag)
 			const ikLambda = makeScopedLambda(rangeVar, innerKeyFrag)
 			try {
-				parseValue(okLambda as (item: never) => unknown, 'outer')
+				parseValue(okLambda as (entry: never) => unknown, 'outer')
 			} catch (e) {
 				throw wrapParseError(e, clauseIndex, 'join', text)
 			}
 			try {
-				parseValue(ikLambda as (item: never) => unknown, 'inner')
+				parseValue(ikLambda as (entry: never) => unknown, 'inner')
 			} catch (e) {
 				throw wrapParseError(e, clauseIndex, 'join', text)
 			}
@@ -1835,7 +1835,7 @@ function executeOps(
 			checkIdents(keyFrag, identScope, activeLets, new Set(), clauseIndex, 'group')
 			const keyLambda = makeLambda([keyScope[0]], keyFrag)
 			try {
-				parseValue(keyLambda as (item: never) => unknown)
+				parseValue(keyLambda as (entry: never) => unknown)
 			} catch (e) {
 				throw wrapParseError(e, clauseIndex, 'group', text)
 			}
@@ -2099,7 +2099,7 @@ function normalizeJoinInner(innerVal: unknown, clauseIndex: number, text: string
 		clauseIndex,
 		'join',
 		text,
-		`join source must be Input[] | table-name | QuerySource (got ${describeValue(innerVal)})`
+		`join source must be Entry[] | table-name | QuerySource (got ${describeValue(innerVal)})`
 	)
 	throw new Error('unreachable')
 }
@@ -2297,7 +2297,7 @@ function applySelect(
 		// unwrap __result wrapper
 		const unwrap = makeLambda(['r'], `r.__result`)
 		try {
-			parseScalarLambda(unwrap as (item: never) => unknown)
+			parseScalarLambda(unwrap as (entry: never) => unknown)
 		} catch (e) {
 			throw wrapParseError(e, clauseIndex, 'select', text)
 		}
@@ -2313,8 +2313,8 @@ function applySelect(
 		checkIdents(rewritten, new Set(['__pair']), new Map(), new Set(), clauseIndex, 'select')
 		const lambda = makeLambda(['__pair'], rewritten)
 		try {
-			parseScalarLambda(lambda as (item: never) => unknown)
-			parseObject(lambda as (item: never) => unknown)
+			parseScalarLambda(lambda as (entry: never) => unknown)
+			parseObject(lambda as (entry: never) => unknown)
 		} catch {
 			/* scalar-or-object checked below by provider call */
 		}
@@ -2333,13 +2333,13 @@ function applySelect(
 	const trimmedFrag = rewritten.trim()
 	if (trimmedFrag.startsWith('{')) {
 		try {
-			parseObject(lambda as (item: never) => Record<string, unknown>)
+			parseObject(lambda as (entry: never) => Record<string, unknown>)
 		} catch (e) {
 			throw wrapParseError(e, clauseIndex, 'select', text)
 		}
 	} else {
 		try {
-			parseScalarLambda(lambda as (item: never) => unknown)
+			parseScalarLambda(lambda as (entry: never) => unknown)
 		} catch (e) {
 			throw wrapParseError(e, clauseIndex, 'select', text)
 		}
@@ -2375,7 +2375,7 @@ function applyGroupSelect(
 	const gscope = pending.scope
 	const keyLambda = pending.keyLambda
 	// The `into g` var (or the pre-group range var for terminal groups) addresses
-	// the group: `g.key` → `key`, `g.count()` → `items.count()` (see rewriteGroupFragment).
+	// the group: `g.key` → `key`, `g.count()` → `entries.count()` (see rewriteGroupFragment).
 	const intoVar = (groupOp as Record<string, unknown>).intoVar as string | null | undefined
 	const groupAlias = typeof intoVar === 'string' && intoVar !== '' ? intoVar : gscope[0]
 	const rawFrag0 = applyLets(inlinePlaceholders(text, values, clauseIndex, 'select'), lets)
@@ -2392,13 +2392,13 @@ function applyGroupSelect(
 			text
 		)
 	const rewritten = rewriteGroupFragment(rawFrag0, groupAlias)
-	checkIdents(rewritten, new Set(['key', 'items']), new Map(), new Set(), clauseIndex, 'select')
-	const selSrc = `(key, items) => (${rewritten})`
+	checkIdents(rewritten, new Set(['key', 'entries']), new Map(), new Set(), clauseIndex, 'select')
+	const selSrc = `(key, entries) => (${rewritten})`
 	let selector: unknown
 	try {
 		// eslint-disable-next-line @typescript-eslint/no-implied-eval
 		selector = new Function(`return (${selSrc});`)()
-		parseGroupResult(selector as (k: unknown, items: unknown) => unknown)
+		parseGroupResult(selector as (k: unknown, entries: unknown) => unknown)
 	} catch (e) {
 		throw wrapParseError(e, clauseIndex, 'select', text)
 	}
@@ -2414,7 +2414,7 @@ function applyGroupSelect(
 }
 
 function rewriteGroupFragment(frag: string, alias: string): string {
-	// AST-safe: `g.count()` → `items.count()`, `g.key` → `key`;
+	// AST-safe: `g.count()` → `entries.count()`, `g.key` → `key`;
 	// a bare `g` (Identifier) is left for checkIdents to reject.
 	try {
 		const ast = parse(`(${frag})`, { ecmaVersion: 2020 })
@@ -2439,7 +2439,7 @@ function rewriteGroupFragment(frag: string, alias: string): string {
 					edits.push({
 						start: (n.object as unknown as { start: number }).start,
 						end: (n.object as unknown as { start: number }).start + alias.length,
-						text: 'items',
+						text: 'entries',
 					})
 				for (const v of Object.values(n)) {
 					if (Array.isArray(v)) {

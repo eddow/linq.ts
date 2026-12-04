@@ -10,7 +10,7 @@ export type AggIr = {
 	agg: '__count' | '__sum' | '__avg' | '__min' | '__max'
 	/** Selector lambda body (`count()` has none). */
 	arg?: PredicateNode
-	/** Chained `items.where(...).<agg>` filters, outermost first. */
+	/** Chained `entries.where(...).<agg>` filters, outermost first. */
 	filters?: AggFilter[]
 }
 
@@ -23,7 +23,7 @@ type TernaryNode = {
 	alternate: PredicateNode
 }
 type CallNode = { type: 'call'; name: string; args: PredicateNode[] }
-/** Grouped-items aggregation (`items.count()`, `items.where(..).sum(..)`). */
+/** Grouped-entries aggregation (`entries.count()`, `entries.where(..).sum(..)`). */
 type AggNode = { type: 'agg'; agg: AggIr }
 type ObjectNode = { type: 'object'; properties: { key: string; value: PredicateNode }[] }
 type TemplateNode = { type: 'template'; parts: (PredicateNode | { type: 'raw'; value: string })[] }
@@ -88,7 +88,7 @@ export function toDbValue(node: PredicateNode, variableMap: Record<string, DbVal
 			return new DbObject(properties)
 		}
 		case 'member': {
-			// `key` / `items` map to sentinels in parseGroupResult; preserve
+			// `key` / `entries` map to sentinels in parseGroupResult; preserve
 			// `key.<col>` as `__key.<col>` so groupBy can tell a key
 			// reference from a plain column of the same name. `__outer` /
 			// `__inner` are the join-result params (see parseJoinResult).
@@ -147,7 +147,7 @@ export function parseLambdaBody(lambda: any, what: string): Expression {
 
 export function parseOneParamLambda(arg: any, what: string): { param: string; body: Expression } {
 	if (arg?.type !== 'ArrowFunctionExpression' && arg?.type !== 'FunctionExpression') {
-		throw new Error(`Unsupported call: '${what}' takes a single (item) => ... selector`)
+		throw new Error(`Unsupported call: '${what}' takes a single (entry) => ... selector`)
 	}
 	if (arg.params.length !== 1 || arg.params[0].type !== 'Identifier') {
 		throw new Error(`Unsupported call: '${what}' selector must take one parameter`)
@@ -280,14 +280,14 @@ export function parseExpression(
 		if (callee.type === 'MemberExpression') {
 			const property = (callee.property as Identifier | PrivateIdentifier).name
 			const applied = parseExpression(callee.object as Expression, variableMap)
-			// `items.count()` / `items.sum(i => i.age)` — the items-parameter
-			// aggregates captured for groupBy. `items` was mapped to the
+			// `entries.count()` / `entries.sum(i => i.age)` — the entries-parameter
+			// aggregates captured for groupBy. `entries` was mapped to the
 			// `__items` sentinel, which surfaces here as a member node.
 			// Anything else (e.g. `u.name.startsWith(..)`) is a normal call.
 			const isItemsRef =
 				(applied.type === 'identifier' && applied.name === '__items') ||
 				(applied.type === 'member' && (applied as MemberNode).property === '__items')
-			// `items.where(p).count()` / `.sum(..)`: peel `where` links off the
+			// `entries.where(p).count()` / `.sum(..)`: peel `where` links off the
 			// applied chain, outermost where first, then capture the terminal
 			// aggregate in the unified IR.
 			const filters: AggFilter[] = []
@@ -305,7 +305,7 @@ export function parseExpression(
 				((itemsBase.type === 'identifier' && itemsBase.name === '__items') ||
 					(itemsBase.type === 'member' && (itemsBase as MemberNode).property === '__items'))
 			if (property === 'count' && (isItemsRef || isFilteredItemsRef)) {
-				// `items.count()` or `items.count(pred)` (filtered count);
+				// `entries.count()` or `entries.count(pred)` (filtered count);
 				// non-arrow args (e.g. a lambda-less overload) are rejected.
 				if (expr.arguments.length === 0) {
 					return {
@@ -329,11 +329,11 @@ export function parseExpression(
 			) {
 				if (expr.arguments.length !== 1) {
 					throw new Error(
-						`Unsupported call: '${property}' on a group takes a single (item) => ... selector`
+						`Unsupported call: '${property}' on a group takes a single (entry) => ... selector`
 					)
 				}
 				const { body } = parseOneParamLambda(expr.arguments[0] as any, property)
-				// `item.age` is a MemberExpression → plain column member node;
+				// `entry.age` is a MemberExpression → plain column member node;
 				// the lambda param needs no mapping since the object is ignored.
 				const sel = parseExpression(body, variableMap)
 				return {
@@ -345,12 +345,12 @@ export function parseExpression(
 					},
 				}
 			}
-			// `items.where(pred)` alone (still a chainable): remember the
+			// `entries.where(pred)` alone (still a chainable): remember the
 			// filter as a `where` call node so a trailing `.<agg>` can peel it.
 			if (property === 'where' && isItemsRef) {
 				if (expr.arguments.length !== 1) {
 					throw new Error(
-						`Unsupported call: 'where' on a group takes a single (item) => ... predicate`
+						`Unsupported call: 'where' on a group takes a single (entry) => ... predicate`
 					)
 				}
 				const { body } = parseOneParamLambda(expr.arguments[0] as any, 'where')

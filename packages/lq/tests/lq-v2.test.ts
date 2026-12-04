@@ -80,7 +80,7 @@ describe('lq comprehension (Array)', () => {
 		const expected = await from(users)
 			.groupBy(
 				(u) => u.age,
-				(key, items) => ({ k: key, n: items.count() })
+				(key, entries) => ({ k: key, n: entries.count() })
 			)
 			.toArray()
 		const sort = (rows: unknown[]) =>
@@ -170,7 +170,7 @@ describe('lq comprehension (Array)', () => {
 		const expected = await from(users)
 			.groupBy(
 				(u) => u.deptId,
-				(key, items) => ({ dept: key, n: items.count() })
+				(key, entries) => ({ dept: key, n: entries.count() })
 			)
 			.toArray()
 		const sort = (rows: unknown[]) =>
@@ -241,7 +241,7 @@ describe('lq comprehension (Array)', () => {
 			.where((u) => u.deptId > 1)
 			.groupBy(
 				(u) => u.deptId,
-				(key, items) => ({ dept: key, n: items.count() })
+				(key, entries) => ({ dept: key, n: entries.count() })
 			)
 			.toArray()
 		const sort = (rows: unknown[]) =>

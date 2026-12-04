@@ -21,6 +21,7 @@
  * defaulting to `"lq"`.
  */
 import { findLqTemplates, validateSource, validateSourceWithRanges } from '@linq.ts/lq/plugin'
+import { checkSingleFromTemplate, type ElementProps } from './typecheck'
 
 export type { LqTemplateInfo } from './types'
 export { findLqTemplates, validateSource, validateSourceWithRanges }
@@ -58,8 +59,47 @@ export interface LqTsServerPluginInfo {
 	project?: {
 		getCompilerOptions?(): { plugins?: LqTsServerPluginEntry[] }
 		onConfigurationChanged?: (handler: (config: unknown) => void) => void
+		getLanguageService?(...args: unknown[]): {
+			getProgram?(): TsProgramLike | undefined
+		} | undefined
 		[key: string]: unknown
 	}
+}
+
+/**
+ * Structural subset of the TS compiler API used for element-type inference.
+ * Duck-typed so tests inject fakes without depending on `typescript`.
+ */
+export interface TsTypeLike {
+	flags?: number
+	target?: unknown
+	objectFlags?: number
+	value?: unknown
+	intrinsicName?: string
+}
+
+export interface TsSymbolLike {
+	name: string
+}
+
+export interface TsTypeCheckerLike {
+	getTypeAtLocation?(node: unknown): TsTypeLike
+	isArrayType?(t: TsTypeLike): boolean
+	getElementTypeOfArrayType?(t: TsTypeLike): TsTypeLike | undefined
+	getTypeArguments?(t: TsTypeLike): readonly TsTypeLike[]
+	getPropertiesOfType?(t: TsTypeLike): readonly TsSymbolLike[]
+	getTypeOfSymbol?(s: TsSymbolLike): TsTypeLike
+	typeToString?(t: TsTypeLike): string
+}
+
+export interface TsSourceFileLike {
+	fileName?: string
+	text?: string
+}
+
+export interface TsProgramLike {
+	getSourceFile?(fileName: string): TsSourceFileLike | undefined
+	getTypeChecker?(): TsTypeCheckerLike | undefined
 }
 
 export function resolveTag(
@@ -145,6 +185,29 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		} catch {
 			return prev
 		}
+		// Placeholder-aware single-from checking via the TS program (best
+		// effort; the syntax-only ranges above always run). Each template gets
+		// its own resolver so `${...}` indexes resolve per template body.
+		try {
+			const program = info.project?.getLanguageService?.()?.getProgram?.()
+			if (program) {
+				for (const t of findLqTemplates(source, tag)) {
+					const inner = source.slice(t.start, t.end)
+					const openRel = inner.indexOf(String.fromCharCode(96))
+					if (openRel === -1) continue
+					const bodyStart = t.start + openRel + 1
+					const body = source.slice(bodyStart, t.end - 1)
+					const resolve = makeTemplateResolver(program, fileName, body, bodyStart)
+					for (const d of checkSingleFromTemplate(body, resolve)) {
+						// Template-local clause fragment -> source offset: find the
+						// fragment text after the template start.
+						ranges.push({ start: t.start, end: t.end, message: d.message })
+					}
+				}
+			}
+		} catch {
+			// Program-backed checking never blocks the syntax diagnostics.
+		}
 		if (ranges.length === 0) return prev
 		const mapped = ranges.map((r) => ({
 			file: fileName,
@@ -162,6 +225,130 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 
 function init(): { create: typeof create } {
 	return { create }
+}
+
+/** Minimal structural view of a TS AST node (no `typescript` import needed). */
+interface AstNodeLike {
+	getStart?(): number
+	getEnd?(): number
+	getChildren?(): AstNodeLike[]
+	forEachChild?(cb: (n: AstNodeLike) => void): void
+	text?: string
+}
+
+/** Deepest node containing `pos` (by text span), or undefined. */
+function deepestNodeAt(root: AstNodeLike, pos: number): AstNodeLike | undefined {
+	let best: AstNodeLike | undefined
+	const contains = (n: AstNodeLike): boolean => {
+		try {
+			const s = n.getStart?.()
+			const e = n.getEnd?.()
+			return typeof s === 'number' && typeof e === 'number' && s <= pos && pos < e
+		} catch {
+			return false
+		}
+	}
+	const visit = (n: AstNodeLike): void => {
+		if (!contains(n)) return
+		best = n
+		try {
+			n.forEachChild?.((c) => visit(c))
+		} catch {
+			/* leaf */
+		}
+		if (n.getChildren) {
+			try {
+				for (const c of n.getChildren?.() ?? []) visit(c)
+			} catch {
+				/* leaf */
+			}
+		}
+	}
+	visit(root)
+	return best
+}
+
+/** Balanced `${...}` inner-expression absolute spans for one template body. */
+function placeholderAbsoluteSpans(
+	body: string,
+	bodyStartAbs: number,
+): Array<{ index: number; exprStart: number; exprEnd: number }> {
+	const out: Array<{ index: number; exprStart: number; exprEnd: number }> = []
+	let i = 0
+	let n = 0
+	while (i < body.length) {
+		if (body[i] === '$' && body[i + 1] === '{') {
+			let depth = 1
+			let j = i + 2
+			while (j < body.length && depth > 0) {
+				if (body[j] === '{') depth++
+				else if (body[j] === '}') depth--
+				j++
+			}
+			out.push({ index: n++, exprStart: bodyStartAbs + i + 2, exprEnd: bodyStartAbs + j - 1 })
+			i = j
+		} else {
+			i++
+		}
+	}
+	return out
+}
+
+/**
+ * Build a per-template element resolver from a TS program: for placeholder
+ * index `i`, read the type at the placeholder's expression span, unwrap
+ * `T[]`/`Array<T>` to `T`, and return `T`'s members. Anything unresolved
+ * yields null (skip), so diagnostics degrade to the syntax-only path.
+ */
+export function makeTemplateResolver(
+	program: TsProgramLike | undefined,
+	fileName: string,
+	body: string,
+	bodyStartAbs: number,
+): (placeholderIndex: number) => ElementProps | null {
+	let sf: TsSourceFileLike | undefined
+	let checker: TsTypeCheckerLike | undefined
+	try {
+		sf = program?.getSourceFile?.(fileName) as TsSourceFileLike | undefined
+		checker = program?.getTypeChecker?.()
+	} catch {
+		return () => null
+	}
+	if (!sf || !checker) return () => null
+	const spans = placeholderAbsoluteSpans(body, bodyStartAbs)
+	const root = sf as unknown as AstNodeLike
+	return (placeholderIndex: number): ElementProps | null => {
+		try {
+			const span = spans.find((s) => s.index === placeholderIndex)
+			if (!span) return null
+			const node = deepestNodeAt(root, span.exprStart)
+			if (!node) return null
+			const t = checker?.getTypeAtLocation?.(node)
+			if (!t) return null
+			let element = t
+			if (checker?.isArrayType?.(t)) {
+				const el = checker?.getElementTypeOfArrayType?.(t)
+				if (el) element = el
+			} else {
+				const args = checker?.getTypeArguments?.(t)
+				const target = (t as { target?: unknown }).target
+				if (args && args.length === 1 && target !== undefined) element = args[0]
+			}
+			const props = checker?.getPropertiesOfType?.(element) ?? []
+			const out = new Map<string, string>()
+			for (const p of props) {
+				try {
+					const pt = checker?.getTypeOfSymbol?.(p)
+					out.set(p.name, checker?.typeToString?.(pt as TsTypeLike) ?? 'unknown')
+				} catch {
+					out.set(p.name, 'unknown')
+				}
+			}
+			return out
+		} catch {
+			return null
+		}
+	}
 }
 
 export const LqServerPlugin = { name: 'lq-editors', findLqTemplates, diagnosticsFor, create }

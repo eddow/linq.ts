@@ -11,7 +11,7 @@
 - Add set/paging extras: `concat(other)`, `union/intersect/except(other)` + `...By(keySel)` variants, `reverse()`, `append/prepend(x)`, `skipWhile/takeWhile(pred)`, `skipLast/takeLast(n)`, `chunk(n)`, `zip(other,sel)`, indexed `where((x,i)=>...)` / `select((x,i)=>...)`.
 - Add flattening + hierarchical join: `selectMany(sel)`, `groupJoin(inner,outerKey,innerKey,result)` returning group subqueries; keep existing `join` as flat inner/left.
 - Add generation + extended aggregates: static `range(start,count)`, `repeat(x,n)`, `empty()` on provider/`from`; `aggregate(seed,func,resultSel?)`, `aggregateBy(keySel,seed,func)`, `longCount`, `sum/avg/min/max` parameterless-on-numbers + nullable semantics, `minBy/maxBy(keySel)`.
-- Relax `Input extends object` to `Input` (scalars) where compatible; keep `select` object-projection path for Knex.
+- Relax `Entry extends object` to `Entry` (scalars) where compatible; keep `select` object-projection path for Knex.
 - **BREAKING** (additive, minor): `QuerySource`/`SubQuerySource`/`BaseQuerySource` grow abstract members; `first()` gains optional predicate overload.
 
 ## Capabilities

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getTextMateGrammar, LQ_VERSION } from '@linq.ts/lq/grammars'
+import { expressionRules, getTextMateGrammar, LQ_VERSION } from '@linq.ts/lq/grammars'
 
 const DEFAULT_TAG = 'lq'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -19,15 +19,12 @@ writeFileSync(
 
 // Injection grammar: colour `<defaultTag>` template bodies inside TS/TSX/JS.
 // Dynamic tags are served by the semantic-tokens provider in src/extension.ts.
-const clauseAlt = grammar.repository['clause']
-	? ((grammar.repository['clause'] as { match?: string }).match ?? '')
-	: ''
-const contextualAlt = grammar.repository['contextual']
-	? ((grammar.repository['contextual'] as { match?: string }).match ?? '')
-	: ''
-const placeholderMatch = grammar.repository['placeholder']
-	? ((grammar.repository['placeholder'] as { match?: string }).match ?? '')
-	: ''
+// Single-source: `templateBody` reads the ordered `expressionRules()` from
+// `getTextMateGrammar()`'s repository -- no literal match lists live here.
+const templateBody = expressionRules().map((r) => {
+	const entry = grammar.repository[r.name] as { match?: string } | undefined
+	return { match: entry?.match ?? r.match, name: (grammar.repository[r.name] as { name?: string })?.name ?? r.scope }
+})
 const injection = {
 	name: `lq injection (${DEFAULT_TAG})`,
 	scopeName: 'inline.lq',
@@ -41,11 +38,7 @@ const injection = {
 	//     then pops into the template body via `endCaptures`-style nesting.
 	repository: {
 		templateBody: {
-			patterns: [
-				{ match: placeholderMatch, name: 'variable.other.placeholder.lq' },
-				{ match: clauseAlt, name: 'keyword.clause.lq' },
-				{ match: contextualAlt, name: 'keyword.contextual.lq' },
-			],
+			patterns: templateBody,
 		},
 	},
 	patterns: [
@@ -142,13 +135,13 @@ writeFileSync(
 	JSON.stringify(
 		{
 			name: 'vscode-lq',
-			displayName: 'LQ — LINQ for TypeScript',
+			displayName: 'linq.ts — LQ DSL',
 			description: 'TextMate colouring + TS Server diagnostics for lq templates.',
 			publisher: 'linq-ts',
 			version: LQ_VERSION,
 			private: true,
 			license: 'MIT',
-			repository: { type: 'git', url: 'https://github.com/eddow/linx.git' },
+			repository: { type: 'git', url: 'https://github.com/eddow/linq.ts.git' },
 			engines: { vscode: '^1.85.0' },
 			main: './dist/extension.js',
 			activationEvents: [

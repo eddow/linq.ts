@@ -45,139 +45,139 @@ type SameFlavor<Async extends boolean, T> = Async extends true ? QuerySource<T> 
 /** Single shape shared by async (`QuerySource`) and sync (`SyncQuerySource`) sequences.
  * `Async=true` awaits terminals; `Async=false` returns values directly.
  * Group inners stay `SyncQuerySource` in both flavours: the selector is compiled (Knex) or run inline (Array), never awaited. */
-interface QueryShape<Input, Async extends boolean, Self> {
-	where(predicate: (item: Input) => boolean): Self
-	whereIndexed(predicate: (item: Input, index: number) => boolean): Self
-	select<Output>(selector: (item: Input) => Output): SameFlavor<Async, Output>
-	selectIndexed<Output>(selector: (item: Input, index: number) => Output): SameFlavor<Async, Output>
-	toArray(): Await<Async, Input[]>
+interface QueryShape<Entry, Async extends boolean, Self> {
+	where(predicate: (entry: Entry) => boolean): Self
+	whereIndexed(predicate: (entry: Entry, index: number) => boolean): Self
+	select<Output>(selector: (entry: Entry) => Output): SameFlavor<Async, Output>
+	selectIndexed<Output>(selector: (entry: Entry, index: number) => Output): SameFlavor<Async, Output>
+	toArray(): Await<Async, Entry[]>
 	/** Row-by-row iteration without full buffering (cursor on remote providers). */
-	first(predicate?: (item: Input) => boolean): Await<Async, Input>
+	first(predicate?: (entry: Entry) => boolean): Await<Async, Entry>
 	firstOrDefault(
-		predicate?: ((item: Input) => boolean) | null,
-		dft?: Input | null
-	): Await<Async, Input | null>
-	single(predicate?: (item: Input) => boolean): Await<Async, Input>
+		predicate?: ((entry: Entry) => boolean) | null,
+		dft?: Entry | null
+	): Await<Async, Entry | null>
+	single(predicate?: (entry: Entry) => boolean): Await<Async, Entry>
 	singleOrDefault(
-		predicate?: ((item: Input) => boolean) | null,
-		dft?: Input | null
-	): Await<Async, Input | null>
-	last(predicate?: (item: Input) => boolean): Await<Async, Input>
+		predicate?: ((entry: Entry) => boolean) | null,
+		dft?: Entry | null
+	): Await<Async, Entry | null>
+	last(predicate?: (entry: Entry) => boolean): Await<Async, Entry>
 	lastOrDefault(
-		predicate?: ((item: Input) => boolean) | null,
-		dft?: Input | null
-	): Await<Async, Input | null>
-	elementAt(index: number): Await<Async, Input>
-	elementAtOrDefault(index: number, dft?: Input | null): Await<Async, Input | null>
-	any(predicate?: (item: Input) => boolean): Await<Async, boolean>
-	all(predicate: (item: Input) => boolean): Await<Async, boolean>
-	contains(value: Input): Await<Async, boolean>
-	sequenceEqual(other: Self | Input[]): Await<Async, boolean>
-	concat(other: Self | Input[]): Self
-	union(other: Self | Input[]): Self
+		predicate?: ((entry: Entry) => boolean) | null,
+		dft?: Entry | null
+	): Await<Async, Entry | null>
+	elementAt(index: number): Await<Async, Entry>
+	elementAtOrDefault(index: number, dft?: Entry | null): Await<Async, Entry | null>
+	any(predicate?: (entry: Entry) => boolean): Await<Async, boolean>
+	all(predicate: (entry: Entry) => boolean): Await<Async, boolean>
+	contains(value: Entry): Await<Async, boolean>
+	sequenceEqual(other: Self | Entry[]): Await<Async, boolean>
+	concat(other: Self | Entry[]): Self
+	union(other: Self | Entry[]): Self
 	unionBy<Key>(
-		other: Self | Input[],
-		keySelector: (item: Input) => Key,
+		other: Self | Entry[],
+		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): Self
-	intersect(other: Self | Input[]): Self
+	intersect(other: Self | Entry[]): Self
 	intersectBy<Key>(
-		other: Self | Input[],
-		keySelector: (item: Input) => Key,
+		other: Self | Entry[],
+		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): Self
-	except(other: Self | Input[]): Self
+	except(other: Self | Entry[]): Self
 	exceptBy<Key>(
-		other: Self | Input[],
-		keySelector: (item: Input) => Key,
+		other: Self | Entry[],
+		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): Self
-	distinctBy<Key>(keySelector: (item: Input) => Key, comparer?: (a: Key, b: Key) => boolean): Self
+	distinctBy<Key>(keySelector: (entry: Entry) => Key, comparer?: (a: Key, b: Key) => boolean): Self
 	reverse(): Self
-	append(item: Input): Self
-	prepend(item: Input): Self
-	skipWhile(predicate: (item: Input) => boolean): Self
-	takeWhile(predicate: (item: Input) => boolean): Self
+	append(entry: Entry): Self
+	prepend(entry: Entry): Self
+	skipWhile(predicate: (entry: Entry) => boolean): Self
+	takeWhile(predicate: (entry: Entry) => boolean): Self
 	skipLast(n: number): Self
 	takeLast(n: number): Self
-	chunk(size: number): SameFlavor<Async, Input[]>
+	chunk(size: number): SameFlavor<Async, Entry[]>
 	zip<Other, Result>(
 		other: SameFlavor<Async, Other> | Other[],
-		selector: (a: Input, b: Other) => Result
+		selector: (a: Entry, b: Other) => Result
 	): SameFlavor<Async, Result>
 	selectMany<Output>(
-		selector: (item: Input) => SameFlavor<Async, Output> | Output[] | Iterable<Output>
+		selector: (entry: Entry) => SameFlavor<Async, Output> | Output[] | Iterable<Output>
 	): SameFlavor<Async, Output>
 	groupJoin<Inner, Key, Result>(
 		inner: SameFlavor<Async, Inner> | Inner[],
-		outerKey: (item: Input) => Key,
-		innerKey: (item: Inner) => Key,
-		result: (outer: Input, group: SameFlavor<false, Inner>) => Result
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, group: SameFlavor<false, Inner>) => Result
 	): SameFlavor<Async, Result>
-	orderBy(selector: (item: Input) => any): Self
-	orderByDescending(selector: (item: Input) => any): Self
-	thenBy(selector: (item: Input) => any): Self
-	thenByDescending(selector: (item: Input) => any): Self
+	orderBy(selector: (entry: Entry) => any): Self
+	orderByDescending(selector: (entry: Entry) => any): Self
+	thenBy(selector: (entry: Entry) => any): Self
+	thenByDescending(selector: (entry: Entry) => any): Self
 	skip(n: number): Self
 	take(n: number): Self
 	distinct(): Self
 	join<Inner, Key, Result>(
 		inner: SameFlavor<Async, Inner> | Inner[],
-		outerKey: (item: Input) => Key,
-		innerKey: (item: Inner) => Key,
-		result: (outer: Input, inner: Inner | null) => Result,
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, inner: Inner | null) => Result,
 		mode?: JoinKind
 	): SameFlavor<Async, Result>
 	groupBy<Key extends LxValue, Result>(
-		keySelector: (item: Input) => Key,
-		resultSelector: (key: Key, items: SameFlavor<false, Input>) => Result,
+		keySelector: (entry: Entry) => Key,
+		resultSelector: (key: Key, entries: SameFlavor<false, Entry>) => Result,
 		comparer?: (a: Key, b: Key) => boolean
 	): SameFlavor<Async, Result>
 	aggregateBy<Key, Acc>(
-		keySelector: (item: Input) => Key,
+		keySelector: (entry: Entry) => Key,
 		seed: Acc,
-		func: (acc: Acc, item: Input) => Acc,
+		func: (acc: Acc, entry: Entry) => Acc,
 		comparer?: (a: Key, b: Key) => boolean
 	): SameFlavor<Async, { key: Key; value: Acc }>
-	defaultIfEmpty(dft?: Input): Self
+	defaultIfEmpty(dft?: Entry): Self
 	order(): Self
 	orderDescending(): Self
-	countBy<Key>(keySelector: (item: Input) => Key): SameFlavor<Async, { key: Key; count: number }>
-	toDictionary<Key, Element = Input>(
-		keySelector: (item: Input) => Key,
-		elementSelector?: (item: Input) => Element
+	countBy<Key>(keySelector: (entry: Entry) => Key): SameFlavor<Async, { key: Key; count: number }>
+	toDictionary<Key, Element = Entry>(
+		keySelector: (entry: Entry) => Key,
+		elementSelector?: (entry: Entry) => Element
 	): Await<Async, Map<Key, Element>>
-	toLookup<Key, Element = Input>(
-		keySelector: (item: Input) => Key,
-		elementSelector?: (item: Input) => Element
+	toLookup<Key, Element = Entry>(
+		keySelector: (entry: Entry) => Key,
+		elementSelector?: (entry: Entry) => Element
 	): Await<Async, Map<Key, Element[]>>
-	toHashSet(): Await<Async, Set<Input>>
-	toList(): Await<Async, Input[]>
-	cast<Output>(fn: (item: Input) => Output): SameFlavor<Async, Output>
-	ofType<Output extends Input>(guard: (item: Input) => item is Output): SameFlavor<Async, Output>
-	count(predicate?: (item: Input) => boolean): Await<Async, number>
-	longCount(predicate?: (item: Input) => boolean): Await<Async, number>
-	sum(selector?: (item: Input) => number): Await<Async, number>
-	avg(selector?: (item: Input) => number): Await<Async, number>
-	average(selector?: (item: Input) => number): Await<Async, number>
-	min(selector?: (item: Input) => number): Await<Async, number>
-	max(selector?: (item: Input) => number): Await<Async, number>
-	minBy<Key>(keySelector: (item: Input) => Key): Await<Async, Input | null>
-	maxBy<Key>(keySelector: (item: Input) => Key): Await<Async, Input | null>
+	toHashSet(): Await<Async, Set<Entry>>
+	toList(): Await<Async, Entry[]>
+	cast<Output>(fn: (entry: Entry) => Output): SameFlavor<Async, Output>
+	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): SameFlavor<Async, Output>
+	count(predicate?: (entry: Entry) => boolean): Await<Async, number>
+	longCount(predicate?: (entry: Entry) => boolean): Await<Async, number>
+	sum(selector?: (entry: Entry) => number): Await<Async, number>
+	avg(selector?: (entry: Entry) => number): Await<Async, number>
+	average(selector?: (entry: Entry) => number): Await<Async, number>
+	min(selector?: (entry: Entry) => number): Await<Async, number>
+	max(selector?: (entry: Entry) => number): Await<Async, number>
+	minBy<Key>(keySelector: (entry: Entry) => Key): Await<Async, Entry | null>
+	maxBy<Key>(keySelector: (entry: Entry) => Key): Await<Async, Entry | null>
 	aggregate<Acc>(
 		seed: Acc,
-		func: (acc: Acc, item: Input) => Acc,
+		func: (acc: Acc, entry: Entry) => Acc,
 		resultSelector?: (acc: Acc) => any
 	): Await<Async, any>
 }
 
-export interface QuerySource<Input> extends QueryShape<Input, true, QuerySource<Input>> {
+export interface QuerySource<Entry> extends QueryShape<Entry, true, QuerySource<Entry>> {
 	/** Row-by-row iteration without full buffering (cursor on remote providers). */
-	[Symbol.asyncIterator](): AsyncIterator<Input, void, void> | AsyncGenerator<Input, void, void>
+	[Symbol.asyncIterator](): AsyncIterator<Entry, void, void> | AsyncGenerator<Entry, void, void>
 }
-export interface SyncQuerySource<Input> extends QueryShape<Input, false, SyncQuerySource<Input>> {}
-export type Ordering<Input> = { selector: (item: Input) => any; direction: 'asc' | 'desc' }
-export function compareBy<Input>(a: Input, b: Input, orders: Ordering<any>[]): number {
+export interface SyncQuerySource<Entry> extends QueryShape<Entry, false, SyncQuerySource<Entry>> {}
+export type Ordering<Entry> = { selector: (entry: Entry) => any; direction: 'asc' | 'desc' }
+export function compareBy<Entry>(a: Entry, b: Entry, orders: Ordering<any>[]): number {
 	for (const { selector, direction } of orders) {
 		const av = selector(a)
 		const bv = selector(b)
@@ -187,44 +187,44 @@ export function compareBy<Input>(a: Input, b: Input, orders: Ordering<any>[]): n
 	return 0
 }
 export interface QueryProvider {
-	from<Input>(source: any): QuerySource<Input>
+	from<Entry>(source: any): QuerySource<Entry>
 	range(start: number, count: number): QuerySource<number>
 	repeat<T>(value: T, count: number): QuerySource<T>
 	empty<T>(): QuerySource<T>
 }
-export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
+export abstract class BaseQuerySource<Entry> implements QuerySource<Entry> {
 	protected constructor(protected source: any) {}
 	get knex(): any {
 		return this.source
 	}
-	abstract where(predicate: (item: Input) => boolean): QuerySource<Input>
-	whereIndexed(_predicate: (item: Input, index: number) => boolean): QuerySource<Input> {
+	abstract where(predicate: (entry: Entry) => boolean): QuerySource<Entry>
+	whereIndexed(_predicate: (entry: Entry, index: number) => boolean): QuerySource<Entry> {
 		throw new Error('whereIndexed must be implemented by the provider')
 	}
-	abstract select<Output>(selector: (item: Input) => Output): QuerySource<Output>
-	selectIndexed<Output>(_selector: (item: Input, index: number) => Output): QuerySource<Output> {
+	abstract select<Output>(selector: (entry: Entry) => Output): QuerySource<Output>
+	selectIndexed<Output>(_selector: (entry: Entry, index: number) => Output): QuerySource<Output> {
 		throw new Error('selectIndexed must be implemented by the provider')
 	}
-	abstract toArray(): Promise<Input[]>
-	async *[Symbol.asyncIterator](): AsyncGenerator<Input, void, void> {
+	abstract toArray(): Promise<Entry[]>
+	async *[Symbol.asyncIterator](): AsyncGenerator<Entry, void, void> {
 		for (const row of await this.toArray()) yield row
 	}
-	abstract first(predicate?: (item: Input) => boolean): Promise<Input>
+	abstract first(predicate?: (entry: Entry) => boolean): Promise<Entry>
 	async firstOrDefault(
-		predicate?: ((item: Input) => boolean) | null,
-		dft?: Input | null
-	): Promise<Input | null> {
+		predicate?: ((entry: Entry) => boolean) | null,
+		dft?: Entry | null
+	): Promise<Entry | null> {
 		try {
 			return typeof predicate === 'function' ? await this.first(predicate) : await this.first()
 		} catch {
 			return dft ?? null
 		}
 	}
-	abstract single(predicate?: (item: Input) => boolean): Promise<Input>
+	abstract single(predicate?: (entry: Entry) => boolean): Promise<Entry>
 	async singleOrDefault(
-		predicate?: ((item: Input) => boolean) | null,
-		dft?: Input | null
-	): Promise<Input | null> {
+		predicate?: ((entry: Entry) => boolean) | null,
+		dft?: Entry | null
+	): Promise<Entry | null> {
 		try {
 			return typeof predicate === 'function' ? await this.single(predicate) : await this.single()
 		} catch (e) {
@@ -232,158 +232,158 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 			return dft ?? null
 		}
 	}
-	abstract last(predicate?: (item: Input) => boolean): Promise<Input>
+	abstract last(predicate?: (entry: Entry) => boolean): Promise<Entry>
 	async lastOrDefault(
-		predicate?: ((item: Input) => boolean) | null,
-		dft?: Input | null
-	): Promise<Input | null> {
+		predicate?: ((entry: Entry) => boolean) | null,
+		dft?: Entry | null
+	): Promise<Entry | null> {
 		try {
 			return typeof predicate === 'function' ? await this.last(predicate) : await this.last()
 		} catch {
 			return dft ?? null
 		}
 	}
-	abstract elementAt(index: number): Promise<Input>
-	async elementAtOrDefault(index: number, dft?: Input | null): Promise<Input | null> {
+	abstract elementAt(index: number): Promise<Entry>
+	async elementAtOrDefault(index: number, dft?: Entry | null): Promise<Entry | null> {
 		try {
 			return await this.elementAt(index)
 		} catch {
 			return dft ?? null
 		}
 	}
-	abstract any(predicate?: (item: Input) => boolean): Promise<boolean>
-	abstract all(predicate: (item: Input) => boolean): Promise<boolean>
-	abstract contains(value: Input): Promise<boolean>
-	abstract sequenceEqual(other: QuerySource<Input> | Input[]): Promise<boolean>
-	abstract concat(other: QuerySource<Input> | Input[]): QuerySource<Input>
-	abstract union(other: QuerySource<Input> | Input[]): QuerySource<Input>
+	abstract any(predicate?: (entry: Entry) => boolean): Promise<boolean>
+	abstract all(predicate: (entry: Entry) => boolean): Promise<boolean>
+	abstract contains(value: Entry): Promise<boolean>
+	abstract sequenceEqual(other: QuerySource<Entry> | Entry[]): Promise<boolean>
+	abstract concat(other: QuerySource<Entry> | Entry[]): QuerySource<Entry>
+	abstract union(other: QuerySource<Entry> | Entry[]): QuerySource<Entry>
 	unionBy<Key>(
-		_other: QuerySource<Input> | Input[],
-		_k: (item: Input) => Key,
+		_other: QuerySource<Entry> | Entry[],
+		_k: (entry: Entry) => Key,
 		_c?: (a: Key, b: Key) => boolean
-	): QuerySource<Input> {
+	): QuerySource<Entry> {
 		throw new Error('unionBy must be implemented by the provider')
 	}
-	abstract intersect(other: QuerySource<Input> | Input[]): QuerySource<Input>
+	abstract intersect(other: QuerySource<Entry> | Entry[]): QuerySource<Entry>
 	intersectBy<Key>(
-		_other: QuerySource<Input> | Input[],
-		_k: (item: Input) => Key,
+		_other: QuerySource<Entry> | Entry[],
+		_k: (entry: Entry) => Key,
 		_c?: (a: Key, b: Key) => boolean
-	): QuerySource<Input> {
+	): QuerySource<Entry> {
 		throw new Error('intersectBy must be implemented by the provider')
 	}
-	abstract except(other: QuerySource<Input> | Input[]): QuerySource<Input>
+	abstract except(other: QuerySource<Entry> | Entry[]): QuerySource<Entry>
 	exceptBy<Key>(
-		_other: QuerySource<Input> | Input[],
-		_k: (item: Input) => Key,
+		_other: QuerySource<Entry> | Entry[],
+		_k: (entry: Entry) => Key,
 		_c?: (a: Key, b: Key) => boolean
-	): QuerySource<Input> {
+	): QuerySource<Entry> {
 		throw new Error('exceptBy must be implemented by the provider')
 	}
-	distinctBy<Key>(_k: (item: Input) => Key, _c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
+	distinctBy<Key>(_k: (entry: Entry) => Key, _c?: (a: Key, b: Key) => boolean): QuerySource<Entry> {
 		throw new Error('distinctBy must be implemented by the provider')
 	}
-	reverse(): QuerySource<Input> {
+	reverse(): QuerySource<Entry> {
 		throw new Error('reverse must be implemented by the provider')
 	}
-	append(_i: Input): QuerySource<Input> {
+	append(_entry: Entry): QuerySource<Entry> {
 		throw new Error('append must be implemented by the provider')
 	}
-	prepend(_i: Input): QuerySource<Input> {
+	prepend(_entry: Entry): QuerySource<Entry> {
 		throw new Error('prepend must be implemented by the provider')
 	}
-	skipWhile(_p: (item: Input) => boolean): QuerySource<Input> {
+	skipWhile(_p: (entry: Entry) => boolean): QuerySource<Entry> {
 		throw new Error('skipWhile must be implemented by the provider')
 	}
-	takeWhile(_p: (item: Input) => boolean): QuerySource<Input> {
+	takeWhile(_p: (entry: Entry) => boolean): QuerySource<Entry> {
 		throw new Error('takeWhile must be implemented by the provider')
 	}
-	skipLast(_n: number): QuerySource<Input> {
+	skipLast(_n: number): QuerySource<Entry> {
 		throw new Error('skipLast must be implemented by the provider')
 	}
-	takeLast(_n: number): QuerySource<Input> {
+	takeLast(_n: number): QuerySource<Entry> {
 		throw new Error('takeLast must be implemented by the provider')
 	}
-	chunk(_s: number): QuerySource<Input[]> {
+	chunk(_s: number): QuerySource<Entry[]> {
 		throw new Error('chunk must be implemented by the provider')
 	}
 	zip<Other, Result>(
 		_o: QuerySource<Other> | Other[],
-		_s: (a: Input, b: Other) => Result
+		_s: (a: Entry, b: Other) => Result
 	): QuerySource<Result> {
 		throw new Error('zip must be implemented by the provider')
 	}
 	selectMany<Output>(
-		_s: (item: Input) => QuerySource<Output> | Output[] | Iterable<Output>
+		_s: (entry: Entry) => QuerySource<Output> | Output[] | Iterable<Output>
 	): QuerySource<Output> {
 		throw new Error('selectMany must be implemented by the provider')
 	}
 	groupJoin<Inner, Key, Result>(
 		_a: QuerySource<Inner> | Inner[],
-		_b: (item: Input) => Key,
-		_c: (item: Inner) => Key,
-		_d: (outer: Input, group: SameFlavor<false, Inner>) => Result
+		_b: (entry: Entry) => Key,
+		_c: (inner: Inner) => Key,
+		_d: (outer: Entry, group: SameFlavor<false, Inner>) => Result
 	): QuerySource<Result> {
 		throw new Error('groupJoin must be implemented by the provider')
 	}
-	orderBy(selector: (item: Input) => any): QuerySource<Input> {
+	orderBy(selector: (entry: Entry) => any): QuerySource<Entry> {
 		return this.orderByInternal(selector, 'asc')
 	}
-	orderByDescending(selector: (item: Input) => any): QuerySource<Input> {
+	orderByDescending(selector: (entry: Entry) => any): QuerySource<Entry> {
 		return this.orderByInternal(selector, 'desc')
 	}
-	protected orderByInternal(_s: (item: Input) => any, _d: 'asc' | 'desc'): QuerySource<Input> {
+	protected orderByInternal(_s: (entry: Entry) => any, _d: 'asc' | 'desc'): QuerySource<Entry> {
 		throw new Error('orderBySomething must be implemented by the provider')
 	}
-	protected thenByInternal(_s: (item: Input) => any, _d: 'asc' | 'desc'): QuerySource<Input> {
+	protected thenByInternal(_s: (entry: Entry) => any, _d: 'asc' | 'desc'): QuerySource<Entry> {
 		throw new Error('thenBySomething must be implemented by the provider')
 	}
-	thenBy(selector: (item: Input) => any): QuerySource<Input> {
+	thenBy(selector: (entry: Entry) => any): QuerySource<Entry> {
 		return this.thenByInternal(selector, 'asc')
 	}
-	thenByDescending(selector: (item: Input) => any): QuerySource<Input> {
+	thenByDescending(selector: (entry: Entry) => any): QuerySource<Entry> {
 		return this.thenByInternal(selector, 'desc')
 	}
-	abstract skip(n: number): QuerySource<Input>
-	abstract take(n: number): QuerySource<Input>
-	abstract distinct(): QuerySource<Input>
+	abstract skip(n: number): QuerySource<Entry>
+	abstract take(n: number): QuerySource<Entry>
+	abstract distinct(): QuerySource<Entry>
 	abstract join<Inner, Key, Result>(
 		inner: QuerySource<Inner> | Inner[],
-		outerKey: (item: Input) => Key,
-		innerKey: (item: Inner) => Key,
-		result: (outer: Input, inner: Inner | null) => Result,
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, inner: Inner | null) => Result,
 		mode?: JoinKind
 	): QuerySource<Result>
 	abstract groupBy<Key extends LxValue, Result>(
-		keySelector: (item: Input) => Key,
-		resultSelector: (key: Key, items: SameFlavor<false, Input>) => Result
+		keySelector: (entry: Entry) => Key,
+		resultSelector: (key: Key, entries: SameFlavor<false, Entry>) => Result
 	): QuerySource<Result>
 	aggregateBy<Key, Acc>(
-		_k: (item: Input) => Key,
+		_k: (entry: Entry) => Key,
 		_s: Acc,
-		_f: (acc: Acc, item: Input) => Acc,
+		_f: (acc: Acc, entry: Entry) => Acc,
 		_c?: (a: Key, b: Key) => boolean
 	): QuerySource<{ key: Key; value: Acc }> {
 		throw new Error('aggregateBy must be implemented by the provider')
 	}
-	defaultIfEmpty(_dft?: Input): QuerySource<Input> {
+	defaultIfEmpty(_dft?: Entry): QuerySource<Entry> {
 		throw new Error('defaultIfEmpty must be implemented by the provider')
 	}
-	order(): QuerySource<Input> {
+	order(): QuerySource<Entry> {
 		return this.orderByInternal((x) => x as unknown as any, 'asc')
 	}
-	orderDescending(): QuerySource<Input> {
+	orderDescending(): QuerySource<Entry> {
 		return this.orderByInternal((x) => x as unknown as any, 'desc')
 	}
-	countBy<Key>(keySelector: (item: Input) => Key): QuerySource<{ key: Key; count: number }> {
-		return this.groupBy(keySelector as (item: Input) => LxValue, (key, g) => ({
+	countBy<Key>(keySelector: (entry: Entry) => Key): QuerySource<{ key: Key; count: number }> {
+		return this.groupBy(keySelector as (entry: Entry) => LxValue, (key, g) => ({
 			key: key as unknown as Key,
 			count: g.count(),
 		})) as unknown as QuerySource<{ key: Key; count: number }>
 	}
-	async toDictionary<Key, Element = Input>(
-		keySelector: (item: Input) => Key,
-		elementSelector?: (item: Input) => Element
+	async toDictionary<Key, Element = Entry>(
+		keySelector: (entry: Entry) => Key,
+		elementSelector?: (entry: Entry) => Element
 	): Promise<Map<Key, Element>> {
 		const rows = await this.toArray()
 		const out = new Map<Key, Element>()
@@ -391,9 +391,9 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 			out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as Element)
 		return out
 	}
-	async toLookup<Key, Element = Input>(
-		keySelector: (item: Input) => Key,
-		elementSelector?: (item: Input) => Element
+	async toLookup<Key, Element = Entry>(
+		keySelector: (entry: Entry) => Key,
+		elementSelector?: (entry: Entry) => Element
 	): Promise<Map<Key, Element[]>> {
 		const rows = await this.toArray()
 		const out = new Map<Key, Element[]>()
@@ -406,9 +406,9 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 		}
 		return out
 	}
-	async toHashSet(): Promise<Set<Input>> {
+	async toHashSet(): Promise<Set<Entry>> {
 		const seen = new Set<string>()
-		const out = new Set<Input>()
+		const out = new Set<Entry>()
 		for (const row of await this.toArray()) {
 			const k = stableKey(row)
 			if (seen.has(k)) continue
@@ -417,35 +417,35 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 		}
 		return out
 	}
-	async toList(): Promise<Input[]> {
+	async toList(): Promise<Entry[]> {
 		return this.toArray()
 	}
-	cast<Output>(fn: (item: Input) => Output): QuerySource<Output> {
+	cast<Output>(fn: (entry: Entry) => Output): QuerySource<Output> {
 		return this.select(fn)
 	}
-	ofType<Output extends Input>(guard: (item: Input) => item is Output): QuerySource<Output> {
-		return this.where(guard as (item: Input) => boolean) as unknown as QuerySource<Output>
+	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): QuerySource<Output> {
+		return this.where(guard as (entry: Entry) => boolean) as unknown as QuerySource<Output>
 	}
-	average(selector?: (item: Input) => number): Promise<number> {
+	average(selector?: (entry: Entry) => number): Promise<number> {
 		return this.avg(selector)
 	}
-	abstract count(predicate?: (item: Input) => boolean): Promise<number>
-	longCount(predicate?: (item: Input) => boolean): Promise<number> {
+	abstract count(predicate?: (entry: Entry) => boolean): Promise<number>
+	longCount(predicate?: (entry: Entry) => boolean): Promise<number> {
 		return this.count(predicate)
 	}
-	abstract sum(selector?: (item: Input) => number): Promise<number>
-	abstract avg(selector?: (item: Input) => number): Promise<number>
-	abstract min(selector?: (item: Input) => number): Promise<number>
-	abstract max(selector?: (item: Input) => number): Promise<number>
-	minBy<Key>(_k: (item: Input) => Key): Promise<Input | null> {
+	abstract sum(selector?: (entry: Entry) => number): Promise<number>
+	abstract avg(selector?: (entry: Entry) => number): Promise<number>
+	abstract min(selector?: (entry: Entry) => number): Promise<number>
+	abstract max(selector?: (entry: Entry) => number): Promise<number>
+	minBy<Key>(_k: (entry: Entry) => Key): Promise<Entry | null> {
 		throw new Error('minBy must be implemented by the provider')
 	}
-	maxBy<Key>(_k: (item: Input) => Key): Promise<Input | null> {
+	maxBy<Key>(_k: (entry: Entry) => Key): Promise<Entry | null> {
 		throw new Error('maxBy must be implemented by the provider')
 	}
 	aggregate<Acc>(
 		_s: Acc,
-		_f: (acc: Acc, item: Input) => Acc,
+		_f: (acc: Acc, entry: Entry) => Acc,
 		_r?: (acc: Acc) => any
 	): Promise<any> {
 		throw new Error('aggregate must be implemented by the provider')

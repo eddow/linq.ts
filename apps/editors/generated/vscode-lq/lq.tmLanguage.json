@@ -3,27 +3,76 @@
   "scopeName": "source.lq",
   "patterns": [
     {
+      "include": "#string"
+    },
+    {
       "include": "#placeholder"
+    },
+    {
+      "include": "#call"
     },
     {
       "include": "#clause"
     },
     {
       "include": "#contextual"
+    },
+    {
+      "include": "#member"
+    },
+    {
+      "include": "#constant"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#operator"
+    },
+    {
+      "include": "#punctuation"
     }
   ],
   "repository": {
+    "string": {
+      "match": "'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"|`(?:[^`\\\\]|\\\\.)*`",
+      "name": "string.quoted.lq"
+    },
     "placeholder": {
       "match": "\\$\\{[^}]*\\}",
       "name": "variable.other.placeholder.lq"
     },
+    "call": {
+      "match": "\\.(count|sum|avg|min|max|where|toUpperCase|toLowerCase|startsWith|endsWith|contains|concat|replace|substring|indexOf|length|trim|DefaultIfEmpty|isEmpty|isNullOrEmpty|isNull|isNotNull|like|floor|ceil|round|abs)\\b(?=\\s*\\()",
+      "name": "entity.name.function.lq"
+    },
     "clause": {
-      "match": "\\b(from|where|orderby|select|join|group|let)\\b",
+      "match": "(?<![.A-Za-z0-9_])\\b(from|where|orderby|select|join|group|let)\\b",
       "name": "keyword.clause.lq"
     },
     "contextual": {
-      "match": "\\b(in|on|equals|by|into|ascending|descending)\\b",
+      "match": "(?<![.A-Za-z0-9_])\\b(in|on|equals|by|into|ascending|descending)\\b",
       "name": "keyword.contextual.lq"
+    },
+    "member": {
+      "match": "\\.([A-Za-z_][A-Za-z0-9_]*)",
+      "name": "variable.other.property.lq"
+    },
+    "constant": {
+      "match": "\\b(true|false|null|undefined|NaN|Infinity)\\b",
+      "name": "constant.language.lq"
+    },
+    "number": {
+      "match": "\\b\\d+(?:\\.\\d+)?\\b",
+      "name": "constant.numeric.lq"
+    },
+    "operator": {
+      "match": "\\?\\?|&&|\\|\\||===|!==|==|!=|<=|>=|<|>|=|\\+|-|\\*|/|%|!|\\?|:",
+      "name": "keyword.operator.lq"
+    },
+    "punctuation": {
+      "match": "[{}(),:;\\[\\]]",
+      "name": "punctuation.definition.lq"
     }
   },
   "version": "0.1.0"

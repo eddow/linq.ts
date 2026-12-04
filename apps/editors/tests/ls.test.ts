@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { computeSemanticTokens, getConfiguredTag } from '../src/extension'
+import { computeSemanticTokens, getConfiguredTag, makeLegend, type LqLegend } from '../src/extension'
 import {
 	create,
 	diagnosticsFor,
@@ -88,16 +88,78 @@ describe('lq-editors language service', () => {
 		expect(svc3.getSemanticDiagnostics?.('f.ts')).to.deep.equal([])
 	})
 	it('grammar parity: member named like a keyword colours only the clause', () => {
-		const legend = { tokenTypes: ['keyword', 'variable'], tokenModifiers: [] as string[] }
+		const legend = makeLegend()
 		const src = `const q = lq\`from u in \${users} where u.where > 0 select u\``
 		const tokens = computeSemanticTokens(src, 'lq', legend).data
-		// 3 clause keywords + 1 placeholder; the `where` after `u.` is skipped.
-		expect(tokens.length / 5).to.equal(4)
+		// clause keywords (from/where/select): exactly 3 keyword tokens; the
+		// `where` after `u.` is a property, never a keyword.
+		const kwIdx = legend.tokenTypes.indexOf('keyword')
+		const kws: string[] = []
+		for (let i = 0; i < tokens.length; i += 5) {
+			if (tokens[i + 3] === kwIdx) kws.push(src.split('\n')[tokens[i]].slice(tokens[i + 1], tokens[i + 1] + tokens[i + 2]))
+		}
+		expect(kws).to.deep.equal(['from', 'in', 'where', 'select'])
 		const custom = `const q = linq\`from u in \${users} select u\``
 		expect(computeSemanticTokens(custom, 'linq', legend).data.length / 5).to.be.greaterThan(0)
 		expect(computeSemanticTokens(custom, 'lq', legend).data).to.deep.equal([])
 		expect(getConfiguredTag()).to.equal('lq')
 		expect(getConfiguredTag(() => 'linq')).to.equal('linq')
+	})
+	it('expression tokens: finance filter and group projection', () => {
+		const legend = makeLegend()
+		const at = (src: string): Map<string, string[]> => {
+			const data = computeSemanticTokens(src, 'lq', legend).data
+			const lines = src.split('\n')
+			const out = new Map<string, string[]>()
+			for (let i = 0; i < tokens(data).length; i++) {
+				const [line, col, len, ti] = tokens(data)[i]
+				const text = lines[line].slice(col, col + len)
+				const type = legend.tokenTypes[ti]
+				if (!out.has(type)) out.set(type, [])
+				out.get(type)?.push(text)
+			}
+			return out
+			function tokens(d: number[]): number[][] {
+				const rows: number[][] = []
+				for (let j = 0; j < d.length; j += 5) rows.push(d.slice(j, j + 5))
+				return rows
+			}
+		}
+		const BT = String.fromCharCode(96)
+		const fin = at('const q = lq' + BT + "from g in \${rows} where g.key != 'Finance' select g" + BT)
+		expect(fin.get('string')).to.deep.equal(["'Finance'"])
+		expect(fin.get('operator')).to.include('!=')
+		expect(fin.get('property')).to.include('key')
+		expect(fin.get('keyword')).to.include('where')
+		const proj = at('const q = lq' + BT + 'from g in \${rows} group u by u.dept into g select { dept: g.key, n: g.count() }' + BT)
+		expect(proj.get('method')).to.include('count')
+		expect(proj.get('property')).to.include('key')
+		// punctuation has no legend slot by design (TextMate owns `{}`);
+		// the static grammar repository still carries the punctuation rule.
+		expect(legend.tokenTypes).to.not.include('punctuation')
+	})
+	it('placeholder spans stay opaque and ordered', () => {
+		const legend: LqLegend = makeLegend()
+		const BT = String.fromCharCode(96)
+		const src =
+			'const q = lq' + BT + 'from u in \${users} where g.key != \${threshold} && u.where > 0 select u' + BT
+		const data = computeSemanticTokens(src, 'lq', legend).data
+		const lines = src.split('\n')
+		const texts = (type: LqLegend['tokenTypes'][number]): string[] => {
+			const idx = legend.tokenTypes.indexOf(type)
+			const out: string[] = []
+			for (let j = 0; j < data.length; j += 5) {
+				if (data[j + 3] === idx) out.push(lines[data[j]].slice(data[j + 1], data[j + 1] + data[j + 2]))
+			}
+			return out
+		}
+		// placeholders are single opaque variable spans...
+		expect(texts('variable').filter((t) => t.startsWith('\${'))).to.have.length(2)
+		// ...operators still fire outside them, and strings stay strings
+		expect(texts('operator')).to.include('!=')
+		expect(texts('operator')).to.include('&&')
+		// member-position guard holds with placeholders in the mix: one `where`
+		expect(texts('keyword').filter((t) => t === 'where')).to.have.length(1)
 	})
 	it('scope is diagnostics parity (completion is a named follow-up)', () => {
 		// Decided in lq-parity-finishing task 5.1: the service ships template

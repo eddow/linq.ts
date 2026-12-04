@@ -1,20 +1,20 @@
 export const DbOperation = {
-	'='<Input extends number | string | boolean>(...ops: Input[]): boolean {
+	'='<Entry extends number | string | boolean>(...ops: Entry[]): boolean {
 		return ops.every((op, i) => i === 0 || op === ops[0])
 	},
-	'!='<Input extends number | string | boolean>(op1: Input, op2: Input): boolean {
+	'!='<Entry extends number | string | boolean>(op1: Entry, op2: Entry): boolean {
 		return op1 !== op2
 	},
-	'<'<Input extends number | string | boolean>(...ops: Input[]): boolean {
+	'<'<Entry extends number | string | boolean>(...ops: Entry[]): boolean {
 		return ops.every((op, i) => i === 0 || op < ops[i - 1])
 	},
-	'>'<Input extends number | string | boolean>(...ops: Input[]): boolean {
+	'>'<Entry extends number | string | boolean>(...ops: Entry[]): boolean {
 		return ops.every((op, i) => i === 0 || op > ops[i - 1])
 	},
-	'<='<Input extends number | string | boolean>(...ops: Input[]): boolean {
+	'<='<Entry extends number | string | boolean>(...ops: Entry[]): boolean {
 		return ops.every((op, i) => i === 0 || op <= ops[i - 1])
 	},
-	'>='<Input extends number | string | boolean>(...ops: Input[]): boolean {
+	'>='<Entry extends number | string | boolean>(...ops: Entry[]): boolean {
 		return ops.every((op, i) => i === 0 || op >= ops[i - 1])
 	},
 	'&&'(...ops: boolean[]): boolean {
@@ -137,10 +137,10 @@ export const DbOperation = {
 		return Math.tan(op)
 	},
 
-	'??'<Input>(op1: Input | null, op2: Input): Input {
+	'??'<Entry>(op1: Entry | null, op2: Entry): Entry {
 		return op1 ?? op2
 	},
-	'?:'<Input>(op1: boolean, op2: Input, op3: Input): Input {
+	'?:'<Entry>(op1: boolean, op2: Entry, op3: Entry): Entry {
 		return op1 ? op2 : op3
 	},
 	isNull(op: any): boolean {

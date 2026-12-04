@@ -70,7 +70,7 @@ describe('query-language-parity: composable subqueries', () => {
 	it('group-then-join nests the grouped query as one statement', async () => {
 		const grouped = provider.from<User>('users').groupBy(
 			(u) => u.department,
-			(key, items) => ({ department: key, headcount: items.count() })
+			(key, entries) => ({ department: key, headcount: entries.count() })
 		)
 		const remote = await (grouped.join as unknown as AnyJoin)(
 			provider.from<Department>('departments'),

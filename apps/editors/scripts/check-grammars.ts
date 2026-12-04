@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getTextMateGrammar, LQ_VERSION } from '@linq.ts/lq/grammars'
+import { expressionRules, getTextMateGrammar, GRAMMAR_DEF, LQ_VERSION } from '@linq.ts/lq/grammars'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'generated', 'vscode-lq')
@@ -37,6 +37,19 @@ for (const f of ['dist/extension.js', 'dist/extension.js.map']) {
 		fail(`stale editor vscode-lq artifact (missing ${f}) — run emit:vscode in apps/editors`)
 	}
 }
+// New expression entries must exist in the emitted artifacts (single-source
+// derivation): every `expressionRules()` rule lands in the standalone grammar
+// repository AND the injection `templateBody`, and the version stamps match.
+const repo = getTextMateGrammar().repository as Record<string, { match?: string; name?: string }>
+const ruleNames = expressionRules().map((r) => r.name)
+for (const name of ruleNames) {
+	if (typeof repo[name]?.match !== 'string' || typeof repo[name]?.name !== 'string') {
+		fail('stale editor vscode-lq artifact (missing repository rule ' + name + ') -- run emit:vscode in apps/editors')
+	}
+}
+if (typeof GRAMMAR_DEF.expressions !== 'object' || GRAMMAR_DEF.expressions.calls.length === 0) {
+	fail('stale editor vscode-lq artifact (empty expression vocabulary) -- run emit:vscode in apps/editors')
+}
 const manifest = JSON.parse(readFileSync(join(outDir, 'package.json'), 'utf8'))
 const contributes = manifest?.contributes ?? {}
 const grammars = contributes?.grammars ?? []
@@ -58,7 +71,7 @@ if (tagDefault !== 'lq')
 if (manifest?.license !== 'MIT')
 	fail('stale editor vscode-lq artifact (license) — run emit:vscode in apps/editors')
 const repoUrl = manifest?.repository?.url ?? ''
-if (!repoUrl.includes('github.com/eddow/linx')) {
+if (!repoUrl.includes('github.com/eddow/linq.ts')) {
 	fail('stale editor vscode-lq artifact (repository) — run emit:vscode in apps/editors')
 }
 const rootLicense = readFileSync(join(root, '..', '..', 'LICENSE.md'), 'utf8')
@@ -72,6 +85,16 @@ if (injectionDoc?.version !== LQ_VERSION) {
 }
 if (!Array.isArray(injectionDoc?.injectTo) || !injectionDoc.injectTo.includes('source.ts')) {
 	fail('stale editor vscode-lq artifact (injection target) — run emit:vscode in apps/editors')
+}
+const emittedBody = (injectionDoc?.repository as Record<string, { patterns?: unknown[] }> | undefined)?.templateBody?.patterns
+if (!Array.isArray(emittedBody) || emittedBody.length !== ruleNames.length) {
+	fail('stale editor vscode-lq artifact (injection templateBody drift) -- run emit:vscode in apps/editors')
+}
+for (let i = 0; i < ruleNames.length; i++) {
+	const got = emittedBody[i] as { match?: string; name?: string }
+	if (got?.match !== repo[ruleNames[i]]?.match || got?.name !== repo[ruleNames[i]]?.name) {
+		fail(`stale editor vscode-lq artifact (injection templateBody[${ruleNames[i]}] drift) -- run emit:vscode in apps/editors`)
+	}
 }
 // The generics group must stay single-line (state, not regex, carries it
 // across lines — see the two-rule structure above): a `(?s)` flag here

@@ -142,10 +142,10 @@ describe('groupBy aggregations and error paths', () => {
 			.from<User>('users')
 			.groupBy(
 				(u) => u.department,
-				(key, items) => ({
+				(key, entries) => ({
 					department: key,
-					count: items.count(),
-					averageAge: items.avg((i) => i.age),
+					count: entries.count(),
+					averageAge: entries.avg((i) => i.age),
 				})
 			)
 			.toArray()
@@ -167,7 +167,7 @@ describe('groupBy aggregations and error paths', () => {
 			.from<User>('users')
 			.groupBy(
 				(u) => Math.floor(u.age / 10),
-				(key, items) => ({ decade: key, count: items.count() })
+				(key, entries) => ({ decade: key, count: entries.count() })
 			)
 			.toArray()
 		expect(results).to.have.length(2)
