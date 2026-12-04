@@ -15,10 +15,10 @@ import {
 	parsePredicate,
 	parseScalarLambda,
 	parseValue,
-	stableKey,
 	type QueryProvider,
 	type QuerySource,
 	type SyncQuerySource,
+	stableKey,
 	throwEmpty,
 } from '@linq.ts/core/provide'
 import type { Knex } from 'knex'
@@ -51,8 +51,8 @@ function reverseOrders(orders: KnexOrdering[]): KnexOrdering[] {
 function isInnerRef(v: DbValue | DbObject<unknown>): boolean {
 	if (v instanceof DbVariable) return true
 	if (v instanceof DbOperator) {
-		return (v.operands as (DbValue | DbObject<unknown>)[]).every(
-			(o) => (o instanceof DbObject ? true : isInnerRef(o as DbValue))
+		return (v.operands as (DbValue | DbObject<unknown>)[]).every((o) =>
+			o instanceof DbObject ? true : isInnerRef(o as DbValue)
 		)
 	}
 	return true
@@ -74,8 +74,8 @@ function isOuterRef(v: DbValue | DbObject<unknown>): boolean {
 		return Object.values(v.properties).every((p) => isOuterRef(p as DbValue))
 	if (v instanceof DbOperator) {
 		if (['__count', '__sum', '__avg', '__min', '__max', 'where'].includes(v.operator)) return false
-		return (v.operands as (DbValue | DbObject<unknown>)[]).every(
-			(o) => (o instanceof DbObject ? isOuterRef(o) : isOuterRef(o as DbValue))
+		return (v.operands as (DbValue | DbObject<unknown>)[]).every((o) =>
+			o instanceof DbObject ? isOuterRef(o) : isOuterRef(o as DbValue)
 		)
 	}
 	return true
@@ -714,13 +714,8 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 				value instanceof DbOperator &&
 				['__count', '__sum', '__avg', '__min', '__max'].includes(value.operator)
 			) {
-				const filters =
-					(value as unknown as { aggFilters?: DbValue[] })
-						.aggFilters ?? []
-				const arg =
-					value.operands.length === 0
-						? null
-						: (value.operands[0] as DbValue)
+				const filters = (value as unknown as { aggFilters?: DbValue[] }).aggFilters ?? []
+				const arg = value.operands.length === 0 ? null : (value.operands[0] as DbValue)
 				if (arg !== null && !isInnerRef(arg)) {
 					throw new Error(
 						`Unsupported groupJoin aggregate '${alias}': aggregates must reference the group (g), not outer columns.`
@@ -1168,11 +1163,7 @@ class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
 	}
 	static fromSync<T>(
 		parent: KnexClientRowsQuerySource<T>,
-		f: (
-			s: ArraySubQuerySource<T>
-		) =>
-			| SyncQuerySource<T>
-			| SyncQuerySource<unknown>
+		f: (s: ArraySubQuerySource<T>) => SyncQuerySource<T> | SyncQuerySource<unknown>
 	): KnexClientRowsQuerySource<T> {
 		return new KnexClientRowsQuerySource<T>(
 			parent.knex,

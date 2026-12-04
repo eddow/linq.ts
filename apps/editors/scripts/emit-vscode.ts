@@ -1,30 +1,239 @@
 /** node-only: write the version-stamped editor VSCode artifact from grammar-def. */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getTextMateGrammar, LQ_VERSION } from '@linq.ts/lq/grammars'
 
+const DEFAULT_TAG = 'lq'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'generated', 'vscode-lq')
 mkdirSync(outDir, { recursive: true })
+// Backtick char without nesting a template literal inside one.
+const BT = String.fromCharCode(96)
 const grammar = getTextMateGrammar()
 writeFileSync(
 	join(outDir, 'lq.tmLanguage.json'),
 	JSON.stringify({ ...grammar, version: LQ_VERSION }, null, 2)
 )
+
+// Injection grammar: colour `<defaultTag>` template bodies inside TS/TSX/JS.
+// Dynamic tags are served by the semantic-tokens provider in src/extension.ts.
+const clauseAlt = grammar.repository['clause']
+	? ((grammar.repository['clause'] as { match?: string }).match ?? '')
+	: ''
+const contextualAlt = grammar.repository['contextual']
+	? ((grammar.repository['contextual'] as { match?: string }).match ?? '')
+	: ''
+const placeholderMatch = grammar.repository['placeholder']
+	? ((grammar.repository['placeholder'] as { match?: string }).match ?? '')
+	: ''
+const injection = {
+	name: `lq injection (${DEFAULT_TAG})`,
+	scopeName: 'inline.lq',
+	injectionSelector: 'L:source.ts -comment, L:source.tsx -comment, L:source.js -comment',
+	injectTo: ['source.ts', 'source.tsx', 'source.js'],
+	// vscode-textmate matches each `begin` against ONE line, so a single rule
+	// can never pair `lq<{` (line N) with its backtick (line N+k). Two rules:
+	//  1. the single-line case: `<tag>[<...>]` + backtick on the same line,
+	//  2. the multi-line generics case: a `begin` on the tag line pushes a
+	//     state that keeps eating generics lines until the backtick line,
+	//     then pops into the template body via `endCaptures`-style nesting.
+	repository: {
+		templateBody: {
+			patterns: [
+				{ match: placeholderMatch, name: 'variable.other.placeholder.lq' },
+				{ match: clauseAlt, name: 'keyword.clause.lq' },
+				{ match: contextualAlt, name: 'keyword.contextual.lq' },
+			],
+		},
+	},
+	patterns: [
+		{
+			// Single-line open: `<tag>`, `<tag> `, or `<tag><...>` + backtick.
+			begin: `(?x)\\b(${DEFAULT_TAG})((?:<[^${BT}\\n]*>)?)(\\s*${BT})`,
+			beginCaptures: {
+				'1': { name: 'entity.name.tag.lq' },
+				'2': {
+					patterns: [{ match: `\\b[A-Za-z_][A-Za-z0-9_.<>\\[\\],\\s]*`, name: 'storage.type.lq' }],
+				},
+				'3': { name: 'punctuation.definition.string.template.begin.lq' },
+			},
+			end: BT,
+			endCaptures: { '0': { name: 'punctuation.definition.string.template.end.lq' } },
+			name: 'meta.template.lq',
+			patterns: [{ include: '#templateBody' }],
+		},
+		{
+			// Multi-line generics open: `<tag><` with NO backtick on the tag
+			// line. The rule stays on the stack across lines (state carries,
+			// each regex stays single-line). A nested rule spots the backtick
+			// line and opens the template body from there to the closing
+			// backtick — so the body colours even when the tag line has none.
+			begin: `\\b(${DEFAULT_TAG})(<)(?![^\\n]*${BT})`,
+			beginCaptures: {
+				'1': { name: 'entity.name.tag.lq' },
+				'2': { name: 'punctuation.definition.typeparameters.begin.lq' },
+			},
+			end: `(?<=${BT})`,
+			name: 'meta.typeparameters.lq',
+			patterns: [
+				{
+					match: '[A-Za-z_][A-Za-z0-9_.<>\\[\\],\\s:;|&?{}()-]*',
+					name: 'storage.type.lq',
+				},
+				{ match: '[<>]', name: 'punctuation.definition.typeparameters.lq' },
+				{
+					begin: BT,
+					beginCaptures: {
+						'0': { name: 'punctuation.definition.string.template.begin.lq' },
+					},
+					end: BT,
+					endCaptures: {
+						'0': { name: 'punctuation.definition.string.template.end.lq' },
+					},
+					name: 'meta.template.lq',
+					patterns: [{ include: '#templateBody' }],
+				},
+			],
+		},
+	],
+	version: LQ_VERSION,
+}
+writeFileSync(join(outDir, 'lq.injection.tmLanguage.json'), JSON.stringify(injection, null, 2))
+
+// vsce warns without a packaging fence: only ship what the extension host
+// needs, never sourcemaps or the TS Server plugin sources.
+writeFileSync(
+	join(outDir, '.vscodeignore'),
+	['dist/extension.js.map', 'dist/**/*.map', '.gitignore', ''].join('\n')
+)
+
+writeFileSync(
+	join(outDir, 'language-configuration.json'),
+	JSON.stringify(
+		{
+			comments: { lineComment: '//', blockComment: ['/*', '*/'] },
+			brackets: [
+				['{', '}'],
+				['[', ']'],
+				['(', ')'],
+			],
+			autoClosingPairs: [
+				{ open: '{', close: '}' },
+				{ open: '[', close: ']' },
+				{ open: '(', close: ')' },
+				{ open: '`', close: '`', notIn: ['string'] },
+			],
+			surroundingPairs: [
+				{ open: '{', close: '}' },
+				{ open: '[', close: ']' },
+				{ open: '(', close: ')' },
+				{ open: '`', close: '`' },
+			],
+		},
+		null,
+		2
+	)
+)
+
 writeFileSync(
 	join(outDir, 'package.json'),
 	JSON.stringify(
 		{
 			name: 'vscode-lq',
-			private: true,
+			displayName: 'LQ — LINQ for TypeScript',
+			description: 'TextMate colouring + TS Server diagnostics for lq templates.',
+			publisher: 'linq-ts',
 			version: LQ_VERSION,
+			private: true,
+			license: 'MIT',
+			repository: { type: 'git', url: 'https://github.com/eddow/linx.git' },
+			engines: { vscode: '^1.85.0' },
+			main: './dist/extension.js',
+			activationEvents: [
+				'onLanguage:typescript',
+				'onLanguage:typescriptreact',
+				'onLanguage:javascript',
+			],
+			languages: [
+				{
+					id: 'lq',
+					aliases: ['LQ'],
+					extensions: ['.lq'],
+					configuration: './language-configuration.json',
+				},
+			],
 			contributes: {
-				grammars: [{ language: 'lq', scopeName: 'source.lq', path: './lq.tmLanguage.json' }],
+				languages: [
+					{
+						id: 'lq',
+						aliases: ['LQ'],
+						extensions: ['.lq'],
+						configuration: './language-configuration.json',
+					},
+				],
+				grammars: [
+					{ language: 'lq', scopeName: 'source.lq', path: './lq.tmLanguage.json' },
+					{
+						scopeName: 'inline.lq',
+						path: './lq.injection.tmLanguage.json',
+						injectTo: ['source.ts', 'source.tsx', 'source.js'],
+					},
+				],
+				typescriptServerPlugins: [
+					{
+						name: 'lq-editors',
+						enableForWorkspaceTypeScriptVersions: true,
+					},
+				],
+				configuration: {
+					title: 'LQ',
+					properties: {
+						'lq.tagName': {
+							type: 'string',
+							default: DEFAULT_TAG,
+							description: 'Template tag scanned for lq queries (default "lq").',
+						},
+					},
+				},
 			},
 		},
 		null,
 		2
 	)
 )
+// MIT text lives at the repo root; the packed VSIX needs its own copy.
+copyFileSync(join(root, '..', '..', 'LICENSE.md'), join(outDir, 'LICENSE.md'))
 console.log(`emitted vscode-lq v${LQ_VERSION}`)
+
+// Bundle the extension host entry separately from `pnpm build` (which owns
+// `dist/`): esbuild inlines the `@linq.ts/lq` workspace sources so the packed
+// VSIX installs with no node_modules. `vscode` stays external (host API).
+execFileSync(
+	process.execPath,
+	[
+		join(
+			dirname(fileURLToPath(import.meta.url)),
+			'..',
+			'..',
+			'..',
+			'node_modules',
+			'.pnpm',
+			'esbuild@0.28.2',
+			'node_modules',
+			'esbuild',
+			'bin',
+			'esbuild'
+		),
+		'src/extension.ts',
+		'--bundle',
+		'--platform=node',
+		'--format=cjs',
+		'--external:vscode',
+		'--outfile=generated/vscode-lq/dist/extension.js',
+		'--sourcemap',
+		'--log-level=warning',
+	],
+	{ cwd: root, stdio: 'inherit' }
+)

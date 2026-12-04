@@ -346,7 +346,7 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 	 */
 	let selectIntoKey: { expr: string; scopeVar: string; intoVar: string } | null = null
 	/** outer/inner of the second `from` (scope precision for pair rewrite). */
-	let pairInfo: { outer: string; inner: string } | null = null
+	const pairInfo: { outer: string; inner: string } | null = null
 	interface JoinInfo {
 		rangeVar: string
 		srcIdx: number | null
@@ -440,7 +440,11 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 				// second source: the parser split the inner `from` into a
 				// clause. Genuine second-`from` only follows from/selectMany.
 				const prevType = ops.length > 0 ? (ops[ops.length - 1].type as string) : 'start'
-				if (['where', 'orderby', 'select', 'group', 'join', 'groupJoin', 'leftJoin'].includes(prevType))
+				if (
+					['where', 'orderby', 'select', 'group', 'join', 'groupJoin', 'leftJoin'].includes(
+						prevType
+					)
+				)
 					fail(
 						index,
 						kind,
@@ -629,8 +633,7 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 			})
 			// Stash the outer scope var on the op: the executor's groupJoin
 			// keeps `current` on the outer source until the terminal select.
-			if (s.intoVar)
-				(ops[ops.length - 1] as Record<string, unknown>).__outerVar = [...rangeVars][0]
+			if (s.intoVar) (ops[ops.length - 1] as Record<string, unknown>).__outerVar = [...rangeVars][0]
 			if (s.intoVar) {
 				if ([...rangeVars].some((v) => v === s.intoVar))
 					fail(index, kind, text, `join group name '${s.intoVar}' shadows a range variable`)
@@ -689,7 +692,11 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 			if (s.intoVar) {
 				const cur = ops[ops.length - 1] as Record<string, unknown>
 				// Post-`into` key-only filters push down onto these (see executeOps).
-				groupIntoKey = { elem: s.element, key: s.key, scopeVar: (cur.scopeVar as string) ?? s.intoVar }
+				groupIntoKey = {
+					elem: s.element,
+					key: s.key,
+					scopeVar: (cur.scopeVar as string) ?? s.intoVar,
+				}
 				rangeVars.clear()
 				rangeVars.add(s.intoVar)
 				lastGroupOp = null
@@ -724,7 +731,11 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 					expr: intoSplit[0].trim(),
 					intoVar: intoSplit[1].trim(),
 				})
-				if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test((ops[ops.length - 1] as Record<string, unknown>).intoVar as string))
+				if (
+					!/^[A-Za-z_][A-Za-z0-9_]*$/.test(
+						(ops[ops.length - 1] as Record<string, unknown>).intoVar as string
+					)
+				)
 					fail(index, kind, text, 'expected `select <expr> into <g>`')
 				const intoVar = (ops[ops.length - 1] as Record<string, unknown>).intoVar as string
 				selectIntoKey = {
@@ -748,7 +759,9 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 		}
 		fail(index, kind, text, `unsupported clause`)
 	}
-	const lastOp = ops[ops.length - 1] as unknown as { type: string; intoVar?: string | null; clauseIndex: number } | undefined
+	const lastOp = ops[ops.length - 1] as unknown as
+		| { type: string; intoVar?: string | null; clauseIndex: number }
+		| undefined
 	if (lastOp?.type === 'group' && !lastOp.intoVar) {
 		const text = clauses[clauses.length - 1].text
 		fail(
@@ -1160,9 +1173,10 @@ function rewriteGroupKeyRef(frag: string, alias: string, keyExpr: string): strin
 				(n.object as Record<string, unknown> | undefined)?.type === 'Identifier' &&
 				((n.object as Record<string, unknown>).name as string) === alias
 			) {
-				const prop = (n.property as Record<string, unknown> | undefined)?.type === 'Identifier'
-					? ((n.property as Record<string, unknown>).name as string)
-					: null
+				const prop =
+					(n.property as Record<string, unknown> | undefined)?.type === 'Identifier'
+						? ((n.property as Record<string, unknown>).name as string)
+						: null
 				if (prop !== 'key') {
 					bad = true
 					return
@@ -1227,7 +1241,9 @@ export function emitMethodCalls(analysis: LqAnalysis, markedBody: string, exprs:
 	}
 	const r0 = analysis.rangeVar
 	const baseExpr = exprs[analysis.sourceIndex]
-	const parts: string[] = [`((__base) => ((__base !== null && typeof __base === 'object' && typeof __base.where === 'function' && typeof __base.select === 'function') ? __base : from(__base))`]
+	const parts: string[] = [
+		`((__base) => ((__base !== null && typeof __base === 'object' && typeof __base.where === 'function' && typeof __base.select === 'function') ? __base : from(__base))`,
+	]
 	let scope: string[] = [r0]
 	type EmitJoinStash = {
 		mode: 'inner' | 'left' | 'groupJoin'
@@ -1377,7 +1393,7 @@ export function emitMethodCalls(analysis: LqAnalysis, markedBody: string, exprs:
 			scope = ['__result']
 		}
 	}
-	return parts.join('') + `)(${baseExpr})`
+	return `${parts.join('')})(${baseExpr})`
 }
 
 /** Nearest unconsumed `group` before select op `k`, mirroring `findPendingGroup`. */
@@ -1502,7 +1518,12 @@ function executeOps(
 			// pre-group source: the group op only stashes its lambdas.
 			const groupOp = findGroupIntoOp(ops, op)
 			if (groupOp) {
-				const gk = groupOp.__groupInto as { elem: string; key: string; alias: string; scopeVar: string }
+				const gk = groupOp.__groupInto as {
+					elem: string
+					key: string
+					alias: string
+					scopeVar: string
+				}
 				const expanded = applyLets(rawFrag, activeLets)
 				const rewritten = rewriteGroupKeyRef(expanded, gk.alias, gk.key)
 				if (rewritten === null)
@@ -1545,7 +1566,14 @@ function executeOps(
 			if (joinIntoOuter) {
 				const fragOuter = applyLets(rawFrag, activeLets)
 				const intoAlias = (ops[ops.indexOf(op) - 1] as Record<string, unknown>).intoVar as string
-				checkIdents(fragOuter, new Set([joinIntoOuter, intoAlias]), activeLets, new Set(), clauseIndex, 'where')
+				checkIdents(
+					fragOuter,
+					new Set([joinIntoOuter, intoAlias]),
+					activeLets,
+					new Set(),
+					clauseIndex,
+					'where'
+				)
 				if (mentionsIdent(fragOuter, intoAlias))
 					fail(
 						clauseIndex,
@@ -1574,10 +1602,16 @@ function executeOps(
 				}
 				continue
 			}
-			const frag = applyLets(pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag, activeLets)
+			const frag = applyLets(
+				pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag,
+				activeLets
+			)
 			const fragScope = pair ? ['__pair'] : scope
 			checkIdents(frag, new Set(fragScope), activeLets, new Set(), clauseIndex, 'where')
-			const lambda = makeLambda(fragScope.slice(0, 1).length === 1 ? [fragScope[0]] : fragScope, frag)
+			const lambda = makeLambda(
+				fragScope.slice(0, 1).length === 1 ? [fragScope[0]] : fragScope,
+				frag
+			)
 			try {
 				parsePredicate(lambda as (item: never) => boolean)
 			} catch {
@@ -1623,7 +1657,10 @@ function executeOps(
 			const pairScope = pair ? ['__pair'] : scope
 			keys.forEach((k, ki) => {
 				const rawFrag = inlinePlaceholders(k.key, values, clauseIndex, 'orderby')
-				const frag = applyLets(pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag, activeLets)
+				const frag = applyLets(
+					pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag,
+					activeLets
+				)
 				checkIdents(frag, new Set(pairScope), activeLets, new Set(), clauseIndex, 'orderby')
 				const lambda = makeLambda([pairScope[0]], frag)
 				try {
@@ -1784,8 +1821,14 @@ function executeOps(
 			const rawElem = inlinePlaceholders(op.element as string, values, clauseIndex, 'group')
 			const rawKey = inlinePlaceholders(op.key as string, values, clauseIndex, 'group')
 			const pair = carriedPairFor(ops, op)
-			const elemFrag = applyLets(pair ? rewritePairFragment(rawElem, pair.outer, pair.inner) : rawElem, activeLets)
-			const keyFrag = applyLets(pair ? rewritePairFragment(rawKey, pair.outer, pair.inner) : rawKey, activeLets)
+			const elemFrag = applyLets(
+				pair ? rewritePairFragment(rawElem, pair.outer, pair.inner) : rawElem,
+				activeLets
+			)
+			const keyFrag = applyLets(
+				pair ? rewritePairFragment(rawKey, pair.outer, pair.inner) : rawKey,
+				activeLets
+			)
 			const keyScope = pair ? ['__pair'] : scope
 			const identScope = new Set(keyScope)
 			checkIdents(elemFrag, identScope, activeLets, new Set(), clauseIndex, 'group')
@@ -1824,8 +1867,24 @@ function executeOps(
 			)
 			const pair = carriedPairFor(ops, op)
 			const scopedFrag = pair ? rewritePairFragment(exprFrag, pair.outer, pair.inner) : exprFrag
-			checkIdents(scopedFrag, new Set(pair ? ['__pair'] : scope), activeLets, new Set(), clauseIndex, 'select')
-			current = applySelect(current, scopedFrag, pair ? ['__pair'] : scope, activeLets, clauseIndex, text, ops, op)
+			checkIdents(
+				scopedFrag,
+				new Set(pair ? ['__pair'] : scope),
+				activeLets,
+				new Set(),
+				clauseIndex,
+				'select'
+			)
+			current = applySelect(
+				current,
+				scopedFrag,
+				pair ? ['__pair'] : scope,
+				activeLets,
+				clauseIndex,
+				text,
+				ops,
+				op
+			)
 			scope = [op.intoVar as string]
 			continue
 		}
@@ -1838,7 +1897,10 @@ function executeOps(
 			}
 			const rawFrag = inlinePlaceholders(text, values, clauseIndex, 'select')
 			const pair = carriedPairFor(ops, op)
-			const exprFrag = applyLets(pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag, activeLets)
+			const exprFrag = applyLets(
+				pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag,
+				activeLets
+			)
 			current = applySelect(
 				current,
 				exprFrag,
@@ -2064,12 +2126,16 @@ function findPendingGroup(
  * (the groupJoin fused at the terminal select, so `current` is the outer
  * source). Null when no such join is pending.
  */
-function joinIntoOuterFor(ops: Record<string, unknown>[], cur: Record<string, unknown>): string | null {
+function joinIntoOuterFor(
+	ops: Record<string, unknown>[],
+	cur: Record<string, unknown>
+): string | null {
 	const idx = ops.indexOf(cur)
 	for (let i = idx - 1; i >= 0; i--) {
 		const o = ops[i]
 		if ((o.type as string) === 'select' || (o.type as string) === 'selectInto') return null
-		if ((o.type as string) === 'groupJoin') return (o as Record<string, unknown>).__outerVar as string
+		if ((o.type as string) === 'groupJoin')
+			return (o as Record<string, unknown>).__outerVar as string
 	}
 	return null
 }
@@ -2078,7 +2144,10 @@ function joinIntoOuterFor(ops: Record<string, unknown>[], cur: Record<string, un
  * Nearest preceding `select <expr> into g` whose continuation scope is still
  * live for this op (no terminal `select` in between consumed it).
  */
-function selectIntoAlias(ops: Record<string, unknown>[], cur: Record<string, unknown>): string | null {
+function selectIntoAlias(
+	ops: Record<string, unknown>[],
+	cur: Record<string, unknown>
+): string | null {
 	const idx = ops.indexOf(cur)
 	for (let i = idx - 1; i >= 0; i--) {
 		const o = ops[i]
@@ -2100,7 +2169,8 @@ function findGroupIntoOp(
 	for (let i = idx - 1; i >= 0; i--) {
 		const o = ops[i]
 		if (o.type === 'select' || o.type === 'selectInto') return null
-		if (o.type === 'group' && (o as Record<string, unknown>).intoVar) return o as Record<string, unknown>
+		if (o.type === 'group' && (o as Record<string, unknown>).intoVar)
+			return o as Record<string, unknown>
 	}
 	return null
 }
@@ -2359,13 +2429,18 @@ function rewriteGroupFragment(frag: string, alias: string): string {
 				(n.object as Record<string, unknown> | undefined)?.type === 'Identifier' &&
 				((n.object as Record<string, unknown>).name as string) === alias
 			) {
-				const prop = (n.property as Record<string, unknown> | undefined)?.type === 'Identifier'
-					? ((n.property as Record<string, unknown>).name as string)
-					: null
+				const prop =
+					(n.property as Record<string, unknown> | undefined)?.type === 'Identifier'
+						? ((n.property as Record<string, unknown>).name as string)
+						: null
 				const m = n as unknown as { start: number; end: number }
 				if (prop === 'key') edits.push({ start: m.start, end: m.end, text: 'key' })
 				else if (prop !== null)
-					edits.push({ start: (n.object as unknown as { start: number }).start, end: (n.object as unknown as { start: number }).start + alias.length, text: 'items' })
+					edits.push({
+						start: (n.object as unknown as { start: number }).start,
+						end: (n.object as unknown as { start: number }).start + alias.length,
+						text: 'items',
+					})
 				for (const v of Object.values(n)) {
 					if (Array.isArray(v)) {
 						for (const x of v) walk(x, node)

@@ -6,14 +6,14 @@ import { compileSource, validateSource } from '../src/plugin'
 const BT = '/*`*/'.slice(2, 3)
 
 function lqFile(body: string): string {
-	return 'const q = lq' + BT + body + BT
+	return `const q = lq${BT}${body}${BT}`
 }
 
 /** Evaluate emitted code with `from` + placeholder values in scope. */
 async function runCompiled(code: string, scope: Record<string, unknown>): Promise<unknown[]> {
 	const names = Object.keys(scope)
 	// eslint-disable-next-line @typescript-eslint/no-implied-eval
-	const fn = new Function('from', ...names, 'return (' + code + ').toArray()') as (
+	const fn = new Function('from', ...names, `return (${code}).toArray()`) as (
 		...args: unknown[]
 	) => Promise<unknown[]>
 	return fn(from, ...names.map((n) => scope[n]))
@@ -29,7 +29,11 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		{ id: 1, name: 'x' },
 		{ id: 2, name: 'y' },
 	]
-	async function check(body: string, scope: Record<string, unknown>, runtime: () => Promise<unknown[]>): Promise<void> {
+	async function check(
+		body: string,
+		scope: Record<string, unknown>,
+		runtime: () => Promise<unknown[]>
+	): Promise<void> {
 		const [compiled] = compileSource(lqFile(body), 'f.ts')
 		expect(compiled, `should compile: ${body}`).to.not.equal(undefined)
 		const [emitted, expected] = await Promise.all([runCompiled(compiled.code, scope), runtime()])
@@ -44,9 +48,9 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		await check('from c in ${customers} from o in c.orders select o.total', { customers }, () =>
 			Promise.resolve(
 				from(customers)
-				.selectMany((c) => c.orders)
-				.select((o) => o.total)
-				.toArray()
+					.selectMany((c) => c.orders)
+					.select((o) => o.total)
+					.toArray()
 			)
 		)
 	})
@@ -55,9 +59,9 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		await check('from u in ${users} let a = u.age + 1 where a > 21 select a', { users }, () =>
 			Promise.resolve(
 				from(users)
-				.where((u) => u.age + 1 > 21)
-				.select((u) => u.age + 1)
-				.toArray()
+					.where((u) => u.age + 1 > 21)
+					.select((u) => u.age + 1)
+					.toArray()
 			)
 		)
 	})
@@ -101,7 +105,7 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 	it('group by into continuation', async () => {
 		await check(
 			'from u in ${users} group u by u.deptId into g select { dept: g.key, n: g.count() }',
-				{ users },
+			{ users },
 			() =>
 				Promise.resolve(
 					from(users)
@@ -117,7 +121,7 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 	it('left join via DefaultIfEmpty', async () => {
 		await check(
 			'from u in ${users} join d in ${depts} on u.deptId equals d.id into g from d in g.DefaultIfEmpty() select { name: u.name, dept: d?.name ?? null }',
-				{ users, depts },
+			{ users, depts },
 			() =>
 				Promise.resolve(
 					from(users)
@@ -134,14 +138,17 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 	})
 
 	it('select into continuation', async () => {
-		await check('from u in ${users} where u.age > 20 select u.age into a select a + 1', { users }, () =>
-			Promise.resolve(
-				from(users)
-					.where((u) => u.age > 20)
-					.select((u) => u.age)
-					.select((a) => a + 1)
-					.toArray()
-			)
+		await check(
+			'from u in ${users} where u.age > 20 select u.age into a select a + 1',
+			{ users },
+			() =>
+				Promise.resolve(
+					from(users)
+						.where((u) => u.age > 20)
+						.select((u) => u.age)
+						.select((a) => a + 1)
+						.toArray()
+				)
 		)
 	})
 
@@ -165,7 +172,9 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 	})
 
 	it('where after select into falls back to the runtime tag', async () => {
-		const src = lqFile('from u in ${users} where u.age > 25 select u.age into a where a > 30 select a')
+		const src = lqFile(
+			'from u in ${users} where u.age > 25 select u.age into a where a > 30 select a'
+		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
 		expect(compileSource(src, 'f.ts')).to.deep.equal([])
 	})

@@ -34,7 +34,10 @@ export function validateLqTemplate(strings: TemplateStringsArray, valuesLength: 
 	parseLqBody(body, valuesLength)
 }
 
-function lqTag<Output = unknown>(strings: TemplateStringsArray, ...values: unknown[]): QuerySource<Output> {
+function lqTag<Output = unknown>(
+	strings: TemplateStringsArray,
+	...values: unknown[]
+): QuerySource<Output> {
 	const body = interleave(strings)
 	const plan = desugar<Output>(body, values)
 	return plan.run()

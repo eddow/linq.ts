@@ -12,11 +12,12 @@
  * Never imported by the runtime entry (`index.ts`) — enforced by the
  * import-boundary test.
  */
-import { type LqAnalysis, analyzeStructure, desugar, emitMethodCalls } from './desugar'
+import { analyzeStructure, desugar, emitMethodCalls, type LqAnalysis } from './desugar'
 import { markSourcePlaceholders, parseLqBody, splitPlaceholders } from './parser'
 
 export interface LqPluginOptions {
 	mode?: 'validate-only' | 'compile'
+	tag?: string
 }
 
 export interface LqCompiledTemplate {
@@ -26,11 +27,61 @@ export interface LqCompiledTemplate {
 	map: { version: 3; sources: string[]; mappings: string }
 }
 
-export function findLqTemplates(source: string): { start: number; end: number; body: string }[] {
+export interface LqTemplateDiagnostic {
+	start: number
+	end: number
+	message: string
+}
+
+function escapeTag(tag: string): string {
+	return tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// Matches `<tag>`, `<tag> `, and `<tag><...>` (generic call, e.g. `lq<Row>`)
+// before the template backtick. The generics body is validated as balanced
+// `<>` brackets; failure to parse it falls back to treating the backtick as
+// the template start is NOT done — an unbalanced `<` means no template.
+function templateOpenRe(tag: string): RegExp {
+	const bt = String.fromCharCode(96)
+	return new RegExp(`${escapeTag(tag)}(?=\\s*(?:<[^${bt}]*>)?\\s*${bt})`, 'g')
+}
+
+function skipGenerics(source: string, i: number): number {
+	// `i` is at or before the backtick; skip whitespace, then one balanced
+	// `<...>` group if present. Returns the index of the backtick or -1.
+	let j = i
+	while (j < source.length && /\s/.test(source[j])) j++
+	if (source[j] !== '<') return source[j] === '`' ? j : -1
+	let depth = 0
+	for (let k = j; k < source.length; k++) {
+		const ch = source[k]
+		if (ch === '`') return -1 // generics never contain a backtick
+		if (ch === '<') depth++
+		else if (ch === '>') {
+			depth--
+			if (depth === 0) {
+				let m = k + 1
+				while (m < source.length && /\s/.test(source[m])) m++
+				return source[m] === '`' ? m : -1
+			}
+		}
+	}
+	return -1
+}
+
+export function findLqTemplates(
+	source: string,
+	tag = 'lq'
+): { start: number; end: number; body: string }[] {
+	const t = tag.length > 0 ? tag : 'lq'
 	const out: { start: number; end: number; body: string }[] = []
-	const re = /lq\s*`/g
+	const re = templateOpenRe(t)
 	for (let m: RegExpExecArray | null = re.exec(source); m !== null; m = re.exec(source)) {
-		const open = m.index + m[0].length - 1
+		const open = skipGenerics(source, m.index + m[0].length)
+		if (open === -1) {
+			re.lastIndex = m.index + m[0].length
+			continue
+		}
 		let i = open + 1
 		let body = ''
 		let closed = -1
@@ -81,9 +132,9 @@ function validateBody(body: string): void {
 	desugar(marked, stubs).run()
 }
 
-export function validateSource(source: string, id: string): string[] {
+export function validateSource(source: string, id: string, tag = 'lq'): string[] {
 	const errors: string[] = []
-	for (const t of findLqTemplates(source)) {
+	for (const t of findLqTemplates(source, tag)) {
 		try {
 			validateBody(t.body)
 		} catch (e) {
@@ -91,6 +142,23 @@ export function validateSource(source: string, id: string): string[] {
 		}
 	}
 	return errors
+}
+
+/** Validate templates and keep template ranges for editor/TS Server mapping. */
+export function validateSourceWithRanges(
+	source: string,
+	id: string,
+	tag = 'lq'
+): LqTemplateDiagnostic[] {
+	const out: LqTemplateDiagnostic[] = []
+	for (const t of findLqTemplates(source, tag)) {
+		try {
+			validateBody(t.body)
+		} catch (e) {
+			out.push({ start: t.start, end: t.end, message: `${id}: ${(e as Error).message}` })
+		}
+	}
+	return out
 }
 
 /**
@@ -105,7 +173,7 @@ export function compileBody(body: string): string | null {
 	if (!analysis) return null
 	try {
 		// Emitted lambdas must parse exactly as the runtime tag parses them.
-	desugar(marked, analysisPlaceholders(analysis, exprs.length)).run()
+		desugar(marked, analysisPlaceholders(analysis, exprs.length)).run()
 	} catch {
 		return null
 	}
@@ -122,9 +190,9 @@ function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
 }
 
 /** Compile every statically analyzable template in `source`. */
-export function compileSource(source: string, id: string): LqCompiledTemplate[] {
+export function compileSource(source: string, id: string, tag = 'lq'): LqCompiledTemplate[] {
 	const out: LqCompiledTemplate[] = []
-	for (const t of findLqTemplates(source)) {
+	for (const t of findLqTemplates(source, tag)) {
 		const chain = compileBody(t.body)
 		if (chain === null) continue
 		out.push({
@@ -143,16 +211,17 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 	transform: (code: string, id: string) => unknown
 } {
 	const mode = options.mode ?? 'validate-only'
+	const tag = options.tag ?? 'lq'
 	return {
 		name: 'unplugin-lq',
 		transform(code: string, id: string) {
-			if (!code.includes('lq`') && !code.includes('lq `')) return null
-			const errors = validateSource(code, id)
-		if (errors.length > 0) {
+			if (!code.includes(tag)) return null
+			const errors = validateSource(code, id, tag)
+			if (errors.length > 0) {
 				throw new Error(errors.join(NL2))
 			}
 			if (mode === 'compile') {
-				const compiled = compileSource(code, id)
+				const compiled = compileSource(code, id, tag)
 				if (compiled.length === 0) return null
 				let result = code
 				for (let k = compiled.length - 1; k >= 0; k--) {

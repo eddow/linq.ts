@@ -1,6 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { from } from '@linq.ts/core'
 import { expect } from 'chai'
-import { readFileSync } from 'node:fs'
 import { GRAMMAR_DEF } from '../src/grammar-def'
 import { getMonarchDef, getTextMateGrammar, getTreeSitterRules } from '../src/grammars'
 import { parseLqBody } from '../src/parser'
@@ -13,7 +13,7 @@ const NL = '\n'
 const SQ = "'"
 
 function lqFile(body: string): string {
-	return 'const q = lq' + BT + body + BT
+	return `const q = lq${BT}${body}${BT}`
 }
 
 describe('lq-build-plugin', () => {
@@ -27,8 +27,8 @@ describe('lq-build-plugin', () => {
 	})
 	it('validate-only passes a realistic file with mixed templates', () => {
 		const src = [
-			'import lq from ' + SQ + '@linq.ts/lq' + SQ,
-			'const a = lq' + BT + 'from u in ${users} where u.age > 20 orderby u.dept, u.age descending select u.name' + BT,
+			`import lq from ${SQ}@linq.ts/lq${SQ}`,
+			`const a = lq${BT}from u in \${users} where u.age > 20 orderby u.dept, u.age descending select u.name${BT}`,
 			'const b = lq' +
 				BT +
 				'from u in ${users} join d in ${depts} on u.deptId equals d.id into g select { name: u.name, n: g.count() }' +
@@ -41,7 +41,10 @@ describe('lq-build-plugin', () => {
 	it('transform throws on typo (fails the build)', () => {
 		const plugin = lqPlugin({ mode: 'validate-only' })
 		expect(() =>
-			(plugin.transform as (c: string, id: string) => unknown)(lqFile('from u in ${users} where x > 0 select u'), 'f.ts')
+			(plugin.transform as (c: string, id: string) => unknown)(
+				lqFile('from u in ${users} where x > 0 select u'),
+				'f.ts'
+			)
 		).to.throw(/clause 2/)
 	})
 	it('compile mode emits the equivalent method chain with a sourcemap', () => {
@@ -59,13 +62,16 @@ describe('lq-build-plugin', () => {
 			{ name: 'a', age: 20 },
 			{ name: 'b', age: 30 },
 		]
-		const [compiled] = compileSource(lqFile('from u in ${users} where u.age > 25 select u.name'), 'f.ts')
+		const [compiled] = compileSource(
+			lqFile('from u in ${users} where u.age > 25 select u.name'),
+			'f.ts'
+		)
 		const runtimeRows = await from(users)
 			.where((u) => u.age > 25)
 			.select((u) => u.name)
 			.toArray()
 		// eslint-disable-next-line @typescript-eslint/no-implied-eval
-		const fn = new Function('from', 'users', 'return ' + compiled.code + '.toArray()') as (
+		const fn = new Function('from', 'users', `return ${compiled.code}.toArray()`) as (
 			f: typeof from,
 			u: typeof users
 		) => Promise<unknown[]>
@@ -81,7 +87,34 @@ describe('lq-build-plugin', () => {
 		expect((plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.equal(null)
 	})
 	it('finds template spans', () => {
-		expect(findLqTemplates('a lq' + BT + 'from u in x select u' + BT + ' b')).to.have.length(1)
+		expect(findLqTemplates(`a lq${BT}from u in x select u${BT} b`)).to.have.length(1)
+	})
+	it('finds generic calls like lq<Row>`...`', () => {
+		const src = `const q = lq<Row>${BT}from u in \${users} select u${BT}`
+		const found = findLqTemplates(src)
+		expect(found).to.have.length(1)
+		expect(src.slice(found[0].start, found[0].end)).to.equal(src.slice('const q = '.length))
+		expect(validateSource(src, 'f.ts')).to.deep.equal([])
+	})
+	it('build plugin honours the tag option', () => {
+		const src = `const q = linq${BT}from u in \${users} where x > 0 select u${BT}`
+		const plugin = lqPlugin({ tag: 'linq' })
+		expect(() => (plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.throw(
+			/clause 2/
+		)
+		const defaultPlugin = lqPlugin()
+		expect((defaultPlugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.equal(
+			null
+		)
+	})
+	it('honours a custom tag name', () => {
+		const custom = `const q = linq${BT}from u in \${users} select u${BT}`
+		expect(findLqTemplates(custom, 'linq')).to.have.length(1)
+		expect(findLqTemplates(custom)).to.have.length(0)
+		expect(validateSource(custom, 'f.ts', 'linq')).to.deep.equal([])
+		const bad = `const q = linq${BT}from u in \${users} where x > 0 select u${BT}`
+		expect(validateSource(bad, 'f.ts', 'linq').join(NL)).to.match(/clause 2/)
+		expect(validateSource(bad, 'f.ts')).to.deep.equal([])
 	})
 })
 
@@ -98,7 +131,7 @@ describe('lq-grammars', () => {
 	})
 	it('member named like a keyword lexes as member, clause still splits', () => {
 		const NUL = String.fromCharCode(0)
-		const q = parseLqBody('from u in ' + NUL + '0' + NUL + ' where u.where > 0 select u', 1)
+		const q = parseLqBody(`from u in ${NUL}0${NUL} where u.where > 0 select u`, 1)
 		expect(q.clauses.map((c) => c.kind)).to.deep.equal(['from', 'where', 'select'])
 		const tm = JSON.stringify(getTextMateGrammar())
 		expect(tm).to.include('where')

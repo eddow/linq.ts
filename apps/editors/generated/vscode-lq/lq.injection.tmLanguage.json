@@ -1,0 +1,105 @@
+{
+  "name": "lq injection (lq)",
+  "scopeName": "inline.lq",
+  "injectionSelector": "L:source.ts -comment, L:source.tsx -comment, L:source.js -comment",
+  "injectTo": [
+    "source.ts",
+    "source.tsx",
+    "source.js"
+  ],
+  "repository": {
+    "templateBody": {
+      "patterns": [
+        {
+          "match": "\\$\\{[^}]*\\}",
+          "name": "variable.other.placeholder.lq"
+        },
+        {
+          "match": "\\b(from|where|orderby|select|join|group|let)\\b",
+          "name": "keyword.clause.lq"
+        },
+        {
+          "match": "\\b(in|on|equals|by|into|ascending|descending)\\b",
+          "name": "keyword.contextual.lq"
+        }
+      ]
+    }
+  },
+  "patterns": [
+    {
+      "begin": "(?x)\\b(lq)((?:<[^`\\n]*>)?)(\\s*`)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.tag.lq"
+        },
+        "2": {
+          "patterns": [
+            {
+              "match": "\\b[A-Za-z_][A-Za-z0-9_.<>\\[\\],\\s]*",
+              "name": "storage.type.lq"
+            }
+          ]
+        },
+        "3": {
+          "name": "punctuation.definition.string.template.begin.lq"
+        }
+      },
+      "end": "`",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.template.end.lq"
+        }
+      },
+      "name": "meta.template.lq",
+      "patterns": [
+        {
+          "include": "#templateBody"
+        }
+      ]
+    },
+    {
+      "begin": "\\b(lq)(<)(?![^\\n]*`)",
+      "beginCaptures": {
+        "1": {
+          "name": "entity.name.tag.lq"
+        },
+        "2": {
+          "name": "punctuation.definition.typeparameters.begin.lq"
+        }
+      },
+      "end": "(?<=`)",
+      "name": "meta.typeparameters.lq",
+      "patterns": [
+        {
+          "match": "[A-Za-z_][A-Za-z0-9_.<>\\[\\],\\s:;|&?{}()-]*",
+          "name": "storage.type.lq"
+        },
+        {
+          "match": "[<>]",
+          "name": "punctuation.definition.typeparameters.lq"
+        },
+        {
+          "begin": "`",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.template.begin.lq"
+            }
+          },
+          "end": "`",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.template.end.lq"
+            }
+          },
+          "name": "meta.template.lq",
+          "patterns": [
+            {
+              "include": "#templateBody"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "version": "0.1.0"
+}

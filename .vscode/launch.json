@@ -12,6 +12,19 @@
 			"args": ["-r", "ts-node/register", "packages/core/tests/**/*.test.ts"],
 			"autoAttachChildProcesses": true,
 			"skipFiles": ["<node_internals>/**"]
+		},
+		{
+			"type": "extensionHost",
+			"request": "launch",
+			"name": "F5: LQ Extension Host",
+			"runtimeExecutable": "${execPath}",
+			"args": [
+				"--extensionDevelopmentPath=${workspaceFolder}/apps/editors/generated/vscode-lq"
+			],
+			"outFiles": [
+				"${workspaceFolder}/apps/editors/generated/vscode-lq/dist/**/*.js"
+			],
+			"preLaunchTask": "${defaultBuildTask}"
 		}
 	]
 }
