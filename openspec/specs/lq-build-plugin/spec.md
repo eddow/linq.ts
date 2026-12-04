@@ -1,0 +1,30 @@
+# lq-build-plugin Specification
+
+## Purpose
+
+The unplugin build plugin validates `lq` templates at build time and optionally
+compiles them to equivalent method calls, reusing the `lq` parser as the single
+grammar source.
+
+## Requirements
+
+### Requirement: Validate-only mode
+
+The system SHALL scan for `` lq`…` `` templates, parse each with the `lq` parser,
+and fail the build with the same clause-index diagnostics the runtime tag throws.
+
+#### Scenario: Typo fails the build
+- **WHEN** building a file containing `` lq`from u in ${users} where x > 0 select u` ``
+- **THEN** the build fails naming clause 2 and the unknown range variable `x`.
+
+### Requirement: Compile mode with runtime fallback
+
+The system SHALL offer an opt-in `compile` mode emitting the equivalent
+`from(…).where(u => …).select(u => …)` call sequence with sourcemaps; templates
+that are not statically analyzable SHALL fall back to the runtime tag unchanged,
+never silently diverging.
+
+#### Scenario: Compiled output parity
+- **WHEN** compiling `` lq`from u in ${users} where u.age > 25 select u.name` ``
+- **THEN** the emitted calls return byte-identical rows to the runtime tag on both
+  providers, and non-static templates still run via the runtime tag.
