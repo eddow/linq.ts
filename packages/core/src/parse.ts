@@ -1,7 +1,7 @@
 import { type Expression, type Literal, parse } from 'acorn'
 import { type AnalyzedObject, DbObject, type DbValue, DbVariable } from './lx-types'
 import { parseExpression, parseLambdaBody, toDbValue } from './nodes'
-import type { SubQuerySource } from './query'
+import type { SyncQuerySource } from './query'
 
 export function parseObject<Input, Output>(selector: (item: Input) => Output): DbObject<Output> {
 	const source = selector.toString()
@@ -190,7 +190,7 @@ export function parseJoinResult<Outer, Inner, Result>(
 }
 
 export function parseGroupResult<Input, Key, Result>(
-	resultSelector: (key: Key, items: SubQuerySource<Input>) => Result
+	resultSelector: (key: Key, items: SyncQuerySource<Input>) => Result
 ): DbObject<Result> {
 	const source = resultSelector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -248,7 +248,7 @@ export function parseGroupResult<Input, Key, Result>(
 }
 
 export function parseGroupJoinResult<Outer, Inner, Result>(
-	result: (outer: Outer, group: SubQuerySource<Inner>) => Result
+	result: (outer: Outer, group: SyncQuerySource<Inner>) => Result
 ): DbObject<Result> {
 	const source = result.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })

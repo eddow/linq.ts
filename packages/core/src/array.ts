@@ -6,7 +6,7 @@ import {
 	type Ordering,
 	type QueryProvider,
 	type QuerySource,
-	type SubQuerySource,
+	type SyncQuerySource,
 	stableKey,
 	throwEmpty,
 	throwMoreThanOne,
@@ -16,7 +16,7 @@ import {
 
 export { stableKey } from './query'
 
-export type ArrayOp<Input> =
+type ArrayOp<Input> =
 	| { kind: 'where'; predicate: (item: Input) => boolean }
 	| { kind: 'whereIndexed'; predicate: (item: Input, index: number) => boolean }
 	| { kind: 'order'; orders: Ordering<Input>[] }
@@ -121,7 +121,7 @@ function* mapIndexedStage<Input, Output>(
 	}
 }
 
-export function keyEquals<Key>(comparer: ((a: Key, b: Key) => boolean) | undefined): (a: Key, b: Key) => boolean {
+function keyEquals<Key>(comparer: ((a: Key, b: Key) => boolean) | undefined): (a: Key, b: Key) => boolean {
 	if (comparer) return comparer
 	return (a, b) => stableKey(a) === stableKey(b)
 }
@@ -222,7 +222,7 @@ function* concatStage<Input>(source: Iterable<Input>, other: Iterable<Input>): G
  * Deferred pull-based pipeline: chaining builds lazy generator stages over
  * the live root array reference (no work until a terminal pulls).
  */
-export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
+export class ArraySubQuerySource<Input> implements SyncQuerySource<Input> {
 	constructor(
 		private root: Iterable<Input>,
 		private ops: ArrayOp<Input>[] = []
@@ -290,23 +290,23 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		}
 		return current
 	}
-	private materializeOthers(other: SubQuerySource<Input> | Input[]): Input[] {
+	private materializeOthers(other: SyncQuerySource<Input> | Input[]): Input[] {
 		return Array.isArray(other) ? other : other.toArray()
 	}
-	where(predicate: (item: Input) => boolean): SubQuerySource<Input> {
+	where(predicate: (item: Input) => boolean): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'where', predicate })
 	}
-	whereIndexed(predicate: (item: Input, index: number) => boolean): SubQuerySource<Input> {
+	whereIndexed(predicate: (item: Input, index: number) => boolean): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'whereIndexed', predicate })
 	}
-	select<Output>(selector: (item: Input) => Output): SubQuerySource<Output> {
+	select<Output>(selector: (item: Input) => Output): SyncQuerySource<Output> {
 		const upstream = this.execute()
 		function* mapped(): Generator<Output> {
 			for (const row of upstream) yield selector(row)
 		}
 		return new ArraySubQuerySource<Output>(mapped())
 	}
-	selectIndexed<Output>(selector: (item: Input, index: number) => Output): SubQuerySource<Output> {
+	selectIndexed<Output>(selector: (item: Input, index: number) => Output): SyncQuerySource<Output> {
 		return new ArraySubQuerySource<Output>(mapIndexedStage(this.execute(), selector))
 	}
 	toArray(): Input[] {
@@ -397,17 +397,17 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		}
 		return false
 	}
-	sequenceEqual(other: SubQuerySource<Input> | Input[]): boolean {
+	sequenceEqual(other: SyncQuerySource<Input> | Input[]): boolean {
 		const a = [...this.execute()]
 		const b = this.materializeOthers(other)
 		if (a.length !== b.length) return false
 		for (let i = 0; i < a.length; i++) if (stableKey(a[i]) !== stableKey(b[i])) return false
 		return true
 	}
-	concat(other: SubQuerySource<Input> | Input[]): SubQuerySource<Input> {
+	concat(other: SyncQuerySource<Input> | Input[]): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'concatAfter', other: this.materializeOthers(other) })
 	}
-	union(other: SubQuerySource<Input> | Input[]): SubQuerySource<Input> {
+	union(other: SyncQuerySource<Input> | Input[]): SyncQuerySource<Input> {
 		const seen = new Set<string>()
 		const out: Input[] = []
 		for (const row of [...this.execute(), ...this.materializeOthers(other)]) {
@@ -420,10 +420,10 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		return new ArraySubQuerySource<Input>(out)
 	}
 	unionBy<Key>(
-		other: SubQuerySource<Input> | Input[],
+		other: SyncQuerySource<Input> | Input[],
 		keySelector: (item: Input) => Key,
 		comparer?: (a: Key, b: Key) => boolean
-	): SubQuerySource<Input> {
+	): SyncQuerySource<Input> {
 		const eq = keyEquals(comparer)
 		const seenKeys: Key[] = []
 		const seenRows = new Set<string>()
@@ -438,7 +438,7 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		for (const row of [...this.execute(), ...this.materializeOthers(other)]) push(row)
 		return new ArraySubQuerySource<Input>(out)
 	}
-	intersect(other: SubQuerySource<Input> | Input[]): SubQuerySource<Input> {
+	intersect(other: SyncQuerySource<Input> | Input[]): SyncQuerySource<Input> {
 		const b = new Set(this.materializeOthers(other).map(stableKey))
 		const seen = new Set<string>()
 		const out: Input[] = []
@@ -452,10 +452,10 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		return new ArraySubQuerySource<Input>(out)
 	}
 	intersectBy<Key>(
-		other: SubQuerySource<Input> | Input[],
+		other: SyncQuerySource<Input> | Input[],
 		keySelector: (item: Input) => Key,
 		comparer?: (a: Key, b: Key) => boolean
-	): SubQuerySource<Input> {
+	): SyncQuerySource<Input> {
 		const others = this.materializeOthers(other).map((r) => keySelector(r))
 		const eq = keyEquals(comparer)
 		const seenKeys: Key[] = []
@@ -473,7 +473,7 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		}
 		return new ArraySubQuerySource<Input>(out)
 	}
-	except(other: SubQuerySource<Input> | Input[]): SubQuerySource<Input> {
+	except(other: SyncQuerySource<Input> | Input[]): SyncQuerySource<Input> {
 		const b = new Set(this.materializeOthers(other).map(stableKey))
 		const seen = new Set<string>()
 		const out: Input[] = []
@@ -487,10 +487,10 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		return new ArraySubQuerySource<Input>(out)
 	}
 	exceptBy<Key>(
-		other: SubQuerySource<Input> | Input[],
+		other: SyncQuerySource<Input> | Input[],
 		keySelector: (item: Input) => Key,
 		comparer?: (a: Key, b: Key) => boolean
-	): SubQuerySource<Input> {
+	): SyncQuerySource<Input> {
 		const others = this.materializeOthers(other).map((r) => keySelector(r))
 		const eq = keyEquals(comparer)
 		const seenKeys: Key[] = []
@@ -511,37 +511,37 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 	distinctBy<Key>(
 		keySelector: (item: Input) => Key,
 		comparer?: (a: Key, b: Key) => boolean
-	): SubQuerySource<Input> {
+	): SyncQuerySource<Input> {
 		return this.cloneWithOp({
 			kind: 'distinctBy',
 			key: keySelector as (item: Input) => unknown,
 			comparer: comparer as ((a: any, b: any) => boolean) | undefined,
 		})
 	}
-	reverse(): SubQuerySource<Input> {
+	reverse(): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'reverse' })
 	}
-	append(item: Input): SubQuerySource<Input> {
+	append(item: Input): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'append', item })
 	}
-	prepend(item: Input): SubQuerySource<Input> {
+	prepend(item: Input): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'prepend', item })
 	}
-	skipWhile(predicate: (item: Input) => boolean): SubQuerySource<Input> {
+	skipWhile(predicate: (item: Input) => boolean): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'skipWhile', predicate })
 	}
-	takeWhile(predicate: (item: Input) => boolean): SubQuerySource<Input> {
+	takeWhile(predicate: (item: Input) => boolean): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'takeWhile', predicate })
 	}
-	skipLast(n: number): SubQuerySource<Input> {
+	skipLast(n: number): SyncQuerySource<Input> {
 		validateIndexArg('skipLast', n)
 		return this.cloneWithOp({ kind: 'skipLast', n })
 	}
-	takeLast(n: number): SubQuerySource<Input> {
+	takeLast(n: number): SyncQuerySource<Input> {
 		validateIndexArg('takeLast', n)
 		return this.cloneWithOp({ kind: 'takeLast', n })
 	}
-	chunk(size: number): SubQuerySource<Input[]> {
+	chunk(size: number): SyncQuerySource<Input[]> {
 		if (!Number.isInteger(size) || size <= 0)
 			throw new Error(`chunk(size) requires a positive integer, got ${size}`)
 		const out: Input[][] = []
@@ -557,9 +557,9 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		return new ArraySubQuerySource<Input[]>(out)
 	}
 	zip<Other, Result>(
-		other: SubQuerySource<Other> | Other[],
+		other: SyncQuerySource<Other> | Other[],
 		selector: (a: Input, b: Other) => Result
-	): SubQuerySource<Result> {
+	): SyncQuerySource<Result> {
 		const b = Array.isArray(other) ? other : other.toArray()
 		const out: Result[] = []
 		const it = this.execute()[Symbol.iterator]()
@@ -571,8 +571,8 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		return new ArraySubQuerySource<Result>(out)
 	}
 	selectMany<Output>(
-		selector: (item: Input) => SubQuerySource<Output> | Output[] | Iterable<Output>
-	): SubQuerySource<Output> {
+		selector: (item: Input) => SyncQuerySource<Output> | Output[] | Iterable<Output>
+	): SyncQuerySource<Output> {
 		function* flat(self: ArraySubQuerySource<Input>): Generator<Output> {
 			for (const row of self.execute()) {
 				const inner = selector(row)
@@ -584,11 +584,11 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		return new ArraySubQuerySource<Output>(flat(this))
 	}
 	groupJoin<Inner, Key, Result>(
-		inner: SubQuerySource<Inner> | Inner[],
+		inner: SyncQuerySource<Inner> | Inner[],
 		outerKey: (item: Input) => Key,
 		innerKey: (item: Inner) => Key,
-		result: (outer: Input, group: SubQuerySource<Inner>) => Result
-	): SubQuerySource<Result> {
+		result: (outer: Input, group: SyncQuerySource<Inner>) => Result
+	): SyncQuerySource<Result> {
 		const innerRows = Array.isArray(inner) ? inner : inner.toArray()
 		function* gen(self: ArraySubQuerySource<Input>): Generator<Result> {
 			const index = new Map<string, Inner[]>()
@@ -605,21 +605,21 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		}
 		return new ArraySubQuerySource<Result>(gen(this))
 	}
-	orderBy(selector: (item: Input) => any): SubQuerySource<Input> {
+	orderBy(selector: (item: Input) => any): SyncQuerySource<Input> {
 		const kept = this.ops.filter((op) => op.kind !== 'order')
 		return new ArraySubQuerySource<Input>(this.root, [
 			...kept,
 			{ kind: 'order', orders: [{ selector, direction: 'asc' }] },
 		])
 	}
-	orderByDescending(selector: (item: Input) => any): SubQuerySource<Input> {
+	orderByDescending(selector: (item: Input) => any): SyncQuerySource<Input> {
 		const kept = this.ops.filter((op) => op.kind !== 'order')
 		return new ArraySubQuerySource<Input>(this.root, [
 			...kept,
 			{ kind: 'order', orders: [{ selector, direction: 'desc' }] },
 		])
 	}
-	thenBy(selector: (item: Input) => any): SubQuerySource<Input> {
+	thenBy(selector: (item: Input) => any): SyncQuerySource<Input> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
 			return new ArraySubQuerySource<Input>(this.root, [
@@ -628,7 +628,7 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 			])
 		return this.cloneWithOp({ kind: 'order', orders: [{ selector, direction: 'asc' }] })
 	}
-	thenByDescending(selector: (item: Input) => any): SubQuerySource<Input> {
+	thenByDescending(selector: (item: Input) => any): SyncQuerySource<Input> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
 			return new ArraySubQuerySource<Input>(this.root, [
@@ -637,24 +637,24 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 			])
 		return this.cloneWithOp({ kind: 'order', orders: [{ selector, direction: 'desc' }] })
 	}
-	skip(n: number): SubQuerySource<Input> {
+	skip(n: number): SyncQuerySource<Input> {
 		validateSkipTake('skip', n)
 		return this.cloneWithOp({ kind: 'skip', n })
 	}
-	take(n: number): SubQuerySource<Input> {
+	take(n: number): SyncQuerySource<Input> {
 		validateSkipTake('take', n)
 		return this.cloneWithOp({ kind: 'take', n })
 	}
-	distinct(): SubQuerySource<Input> {
+	distinct(): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'distinct' })
 	}
 	join<Inner, Key, Result>(
-		inner: SubQuerySource<Inner> | Inner[],
+		inner: SyncQuerySource<Inner> | Inner[],
 		outerKey: (item: Input) => Key,
 		innerKey: (item: Inner) => Key,
 		result: (outer: Input, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
-	): SubQuerySource<Result> {
+	): SyncQuerySource<Result> {
 		const outer = this.execute()
 		function* joined(): Generator<Result> {
 			const innerRows = Array.isArray(inner) ? inner : inner.toArray()
@@ -676,9 +676,9 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (item: Input) => Key,
-		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result,
+		resultSelector: (key: Key, items: SyncQuerySource<Input>) => Result,
 		comparer?: (a: Key, b: Key) => boolean
-	): SubQuerySource<Result> {
+	): SyncQuerySource<Result> {
 		const upstream = this.execute()
 		function* grouped(): Generator<Result> {
 			if (!comparer) {
@@ -709,7 +709,7 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		seed: Acc,
 		func: (acc: Acc, item: Input) => Acc,
 		comparer?: (a: Key, b: Key) => boolean
-	): SubQuerySource<{ key: Key; value: Acc }> {
+	): SyncQuerySource<{ key: Key; value: Acc }> {
 		if (!comparer) {
 			const groups = new Map<string, { key: Key; acc: Acc }>()
 			for (const row of this.execute()) {
@@ -732,20 +732,20 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 		}
 		return new ArraySubQuerySource<{ key: Key; value: Acc }>(groups.map((g) => ({ key: g.key, value: g.acc })))
 	}
-	defaultIfEmpty(dft?: Input): SubQuerySource<Input> {
+	defaultIfEmpty(dft?: Input): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'defaultIfEmpty', dft, hasDefault: dft !== undefined })
 	}
-	order(): SubQuerySource<Input> {
+	order(): SyncQuerySource<Input> {
 		return this.orderBy((x) => x as unknown as any)
 	}
-	orderDescending(): SubQuerySource<Input> {
+	orderDescending(): SyncQuerySource<Input> {
 		return this.orderByDescending((x) => x as unknown as any)
 	}
-	countBy<Key>(keySelector: (item: Input) => Key): SubQuerySource<{ key: Key; count: number }> {
+	countBy<Key>(keySelector: (item: Input) => Key): SyncQuerySource<{ key: Key; count: number }> {
 		return this.groupBy(keySelector as (item: Input) => LxValue, (key, g) => ({
 			key: key as unknown as Key,
 			count: g.count(),
-		})) as unknown as SubQuerySource<{ key: Key; count: number }>
+		})) as unknown as SyncQuerySource<{ key: Key; count: number }>
 	}
 	toDictionary<Key, Element = Input>(
 		keySelector: (item: Input) => Key,
@@ -784,11 +784,11 @@ export class ArraySubQuerySource<Input> implements SubQuerySource<Input> {
 	toList(): Input[] {
 		return this.toArray()
 	}
-	cast<Output>(fn: (item: Input) => Output): SubQuerySource<Output> {
+	cast<Output>(fn: (item: Input) => Output): SyncQuerySource<Output> {
 		return this.select(fn)
 	}
-	ofType<Output extends Input>(guard: (item: Input) => item is Output): SubQuerySource<Output> {
-		return this.where(guard as (item: Input) => boolean) as unknown as SubQuerySource<Output>
+	ofType<Output extends Input>(guard: (item: Input) => item is Output): SyncQuerySource<Output> {
+		return this.where(guard as (item: Input) => boolean) as unknown as SyncQuerySource<Output>
 	}
 	average(selector?: (item: Input) => number): number {
 		return this.avg(selector)
@@ -920,8 +920,8 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 	static from<Input>(source: Input[]): ArrayQuerySource<Input> {
 		return new ArrayQuerySource(new ArraySubQuerySource(source))
 	}
-	private constructor(private directSource: SubQuerySource<Input>) {}
-	private wrap(next: SubQuerySource<Input>): ArrayQuerySource<Input> {
+	private constructor(private directSource: SyncQuerySource<Input>) {}
+	private wrap(next: SyncQuerySource<Input>): ArrayQuerySource<Input> {
 		return new ArrayQuerySource(next)
 	}
 	where(p: (item: Input) => boolean): QuerySource<Input> {
@@ -1050,7 +1050,7 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 		}
 		return new ArrayQuerySource(
 			(this.directSource as ArraySubQuerySource<Input>).selectMany(
-				mapped as (item: Input) => SubQuerySource<Output> | Output[] | Iterable<Output>
+				mapped as (item: Input) => SyncQuerySource<Output> | Output[] | Iterable<Output>
 			)
 		)
 	}
@@ -1058,7 +1058,7 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 		inner: QuerySource<Inner> | Inner[],
 		ok: (item: Input) => Key,
 		ik: (item: Inner) => Key,
-		r: (outer: Input, group: SubQuerySource<Inner>) => Result
+		r: (outer: Input, group: SyncQuerySource<Inner>) => Result
 	): QuerySource<Result> {
 		if (!Array.isArray(inner))
 			throw new Error(
@@ -1070,11 +1070,11 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 	}
 	private fromOther(
 		o: QuerySource<Input> | Input[],
-		f: (rows: SubQuerySource<Input> | Input[]) => SubQuerySource<Input>
+		f: (rows: SyncQuerySource<Input> | Input[]) => SyncQuerySource<Input>
 	): ArrayQuerySource<Input> {
 		if (Array.isArray(o)) return this.wrap(f(o))
 		if (o instanceof ArraySubQuerySource) return this.wrap(f(o))
-		const maybeSync = o as unknown as { directSource?: SubQuerySource<Input> }
+		const maybeSync = o as unknown as { directSource?: SyncQuerySource<Input> }
 		if (maybeSync.directSource instanceof ArraySubQuerySource)
 			return this.wrap(f(maybeSync.directSource))
 		throw new Error(
@@ -1119,7 +1119,7 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		k: (item: Input) => Key,
-		r: (key: Key, items: SubQuerySource<Input>) => Result,
+		r: (key: Key, items: SyncQuerySource<Input>) => Result,
 		c?: (a: Key, b: Key) => boolean
 	): QuerySource<Result> {
 		return new ArrayQuerySource<Result>(this.directSource.groupBy(k, r, c))

@@ -17,7 +17,7 @@ import {
 	parseValue,
 	type QueryProvider,
 	type QuerySource,
-	type SubQuerySource,
+	type SyncQuerySource,
 } from '@linq.ts/core/provide'
 import type { Knex } from 'knex'
 import {
@@ -662,7 +662,7 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		inner: QuerySource<Inner> | Inner[] | string,
 		outerKey: (item: Input) => Key,
 		innerKey: (item: Inner) => Key,
-		result: (outer: Input, group: SubQuerySource<Inner>) => Result
+		result: (outer: Input, group: SyncQuerySource<Inner>) => Result
 	): QuerySource<Result> {
 		// Knex joins another table or a composed subquery: table names and
 		// KnexQuerySource inners (plain or composed) work; in-memory rows need data.
@@ -873,7 +873,7 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (item: Input) => Key,
-		resultSelector: (key: Key, items: SubQuerySource<Input>) => Result,
+		resultSelector: (key: Key, items: SyncQuerySource<Input>) => Result,
 		comparer?: (a: Key, b: Key) => boolean
 	): QuerySource<Result> {
 		if (comparer)
@@ -1180,8 +1180,8 @@ class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
 		f: (
 			s: import('@linq.ts/core/provide').ArraySubQuerySource<T>
 		) =>
-			| import('@linq.ts/core/provide').SubQuerySource<T>
-			| import('@linq.ts/core/provide').SubQuerySource<unknown>
+			| import('@linq.ts/core/provide').SyncQuerySource<T>
+			| import('@linq.ts/core/provide').SyncQuerySource<unknown>
 	): KnexClientRowsQuerySource<T> {
 		return new KnexClientRowsQuerySource<T>(
 			parent.knex,
@@ -1189,7 +1189,7 @@ class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
 			async () => {
 				const { ArraySubQuerySource } = await import('@linq.ts/core/provide')
 				const sub = new ArraySubQuerySource<T>(await parent.rows())
-				return (f(sub) as unknown as import('@linq.ts/core/provide').SubQuerySource<T>).toArray()
+				return (f(sub) as unknown as import('@linq.ts/core/provide').SyncQuerySource<T>).toArray()
 			},
 			parent.ord
 		)
@@ -1207,7 +1207,7 @@ class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		_k: (item: T) => Key,
-		_r: (key: Key, items: SubQuerySource<T>) => Result
+		_r: (key: Key, items: SyncQuerySource<T>) => Result
 	): QuerySource<Result> {
 		throw new Error(
 			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
