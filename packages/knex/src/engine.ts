@@ -600,18 +600,21 @@ export function toKnexGroupJoin(
 		const outerKey = toKnexExpr(spec.outerKey, false, scope)
 		const innerKey = toKnexExpr(spec.innerKey, false, scope)
 		const next: any = spec.innerSubquery
-			? query.joinRaw(`left join (${spec.innerSubquery.toSQL().sql}) as ?? on ${outerKey.text} = ${innerKey.text}`, [
-				...(spec.innerSubquery.toSQL().bindings as unknown[]),
-				spec.innerAlias,
-				...outerKey.bindings,
-				...innerKey.bindings,
-			] as string[])
+			? query.joinRaw(
+					`left join (${spec.innerSubquery.toSQL().sql}) as ?? on ${outerKey.text} = ${innerKey.text}`,
+					[
+						...(spec.innerSubquery.toSQL().bindings as unknown[]),
+						spec.innerAlias,
+						...outerKey.bindings,
+						...innerKey.bindings,
+					] as string[]
+				)
 			: query.joinRaw(`left join ?? as ?? on ${outerKey.text} = ${innerKey.text}`, [
-				spec.innerTable,
-				spec.innerAlias,
-				...outerKey.bindings,
-				...innerKey.bindings,
-			])
+					spec.innerTable,
+					spec.innerAlias,
+					...outerKey.bindings,
+					...innerKey.bindings,
+				])
 		const parts: string[] = []
 		const bindings: unknown[] = []
 		// Group key first (also the GROUP BY target).

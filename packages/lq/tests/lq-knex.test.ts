@@ -1,0 +1,56 @@
+import { from as fromArray } from '@linq.ts/core'
+import { expect } from 'chai'
+import { arrayDepartments, arrayUsers } from '../../knex/tests/parity-fixture'
+import type { Department, User } from '../../knex/tests/provider'
+import { clearQueries, executedQueries, provider } from '../../knex/tests/provider'
+import lq from '../src/index'
+
+describe('lq knex parity', () => {
+	beforeEach(() => {
+		clearQueries()
+	})
+	it('from-where-select matches Array and binds params with ?', async () => {
+		const users = provider.from<User>('users')
+		const min = 25
+		const remote = await lq<string>`from u in ${users} where u.age > ${min} select u.name`.toArray()
+		const local =
+			await lq<string>`from u in ${arrayUsers} where u.age > ${min} select u.name`.toArray()
+		const expected = await fromArray(arrayUsers)
+			.where((u) => u.age > min)
+			.select((u) => u.name)
+			.toArray()
+		expect([...remote].sort()).to.deep.equal([...expected].sort())
+		expect([...local].sort()).to.deep.equal([...expected].sort())
+		expect(executedQueries[0].bindings).to.include(min)
+		expect(executedQueries[0].sql).to.not.include(
+			String(min - 1) === '' ? 'IMPOSSIBLE' : `'${min}'`
+		)
+	})
+	it('inner join matches Array pairs', async () => {
+		const users = provider.from<User>('users')
+		const departments = provider.from<Department>('departments')
+		const remote = await lq<{
+			user: string
+			dept: string
+		}>`from u in ${users} join d in ${departments} on u.department equals d.name select { user: u.name, dept: d.name }`.toArray()
+		const local = await lq<{
+			user: string
+			dept: string
+		}>`from u in ${arrayUsers} join d in ${arrayDepartments} on u.department equals d.name select { user: u.name, dept: d.name }`.toArray()
+		expect([...remote].sort()).to.deep.equal([...local].sort())
+	})
+	it('grouped aggregates match Array', async () => {
+		const users = provider.from<User>('users')
+		const remote = await lq<{
+			dept: string
+			n: number
+		}>`from u in ${users} group u by u.department into g select { dept: g.key, n: g.count() }`.toArray()
+		const local = await lq<{
+			dept: string
+			n: number
+		}>`from u in ${arrayUsers} group u by u.department into g select { dept: g.key, n: g.count() }`.toArray()
+		const sort = (rows: unknown[]) =>
+			[...rows].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
+		expect(sort(remote)).to.deep.equal(sort(local))
+	})
+})

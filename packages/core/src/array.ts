@@ -121,7 +121,9 @@ function* mapIndexedStage<Input, Output>(
 	}
 }
 
-function keyEquals<Key>(comparer: ((a: Key, b: Key) => boolean) | undefined): (a: Key, b: Key) => boolean {
+function keyEquals<Key>(
+	comparer: ((a: Key, b: Key) => boolean) | undefined
+): (a: Key, b: Key) => boolean {
 	if (comparer) return comparer
 	return (a, b) => stableKey(a) === stableKey(b)
 }
@@ -463,7 +465,9 @@ export class ArraySubQuerySource<Input> implements SyncQuerySource<Input> {
 		const out: Input[] = []
 		for (const row of this.execute()) {
 			const k = keySelector(row)
-			const hit = comparer ? others.some((o) => eq(o, k)) : others.some((o) => stableKey(o) === stableKey(k))
+			const hit = comparer
+				? others.some((o) => eq(o, k))
+				: others.some((o) => stableKey(o) === stableKey(k))
 			const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
 			if (hit && !dup) {
 				if (comparer) seenKeys.push(k)
@@ -498,7 +502,9 @@ export class ArraySubQuerySource<Input> implements SyncQuerySource<Input> {
 		const out: Input[] = []
 		for (const row of this.execute()) {
 			const k = keySelector(row)
-			const hit = comparer ? others.some((o) => eq(o, k)) : others.some((o) => stableKey(o) === stableKey(k))
+			const hit = comparer
+				? others.some((o) => eq(o, k))
+				: others.some((o) => stableKey(o) === stableKey(k))
 			const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
 			if (!hit && !dup) {
 				if (comparer) seenKeys.push(k)
@@ -700,7 +706,8 @@ export class ArraySubQuerySource<Input> implements SyncQuerySource<Input> {
 				if (g) g.items.push(item)
 				else groups.push({ key, items: [item] })
 			}
-			for (const { key, items } of groups) yield resultSelector(key, new ArraySubQuerySource<Input>(items))
+			for (const { key, items } of groups)
+				yield resultSelector(key, new ArraySubQuerySource<Input>(items))
 		}
 		return new ArraySubQuerySource<Result>(grouped())
 	}
@@ -730,7 +737,9 @@ export class ArraySubQuerySource<Input> implements SyncQuerySource<Input> {
 			if (g) g.acc = func(g.acc, row)
 			else groups.push({ key, acc: func(structuredCloneSafe(seed), row) })
 		}
-		return new ArraySubQuerySource<{ key: Key; value: Acc }>(groups.map((g) => ({ key: g.key, value: g.acc })))
+		return new ArraySubQuerySource<{ key: Key; value: Acc }>(
+			groups.map((g) => ({ key: g.key, value: g.acc }))
+		)
 	}
 	defaultIfEmpty(dft?: Input): SyncQuerySource<Input> {
 		return this.cloneWithOp({ kind: 'defaultIfEmpty', dft, hasDefault: dft !== undefined })
@@ -753,7 +762,10 @@ export class ArraySubQuerySource<Input> implements SyncQuerySource<Input> {
 	): Map<Key, Element> {
 		const out = new Map<Key, Element>()
 		for (const row of this.execute())
-			out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as unknown as Element)
+			out.set(
+				keySelector(row),
+				(elementSelector ? elementSelector(row) : row) as unknown as Element
+			)
 		return out
 	}
 	toLookup<Key, Element = Input>(
@@ -985,19 +997,31 @@ export class ArrayQuerySource<Input> implements QuerySource<Input> {
 	union(o: QuerySource<Input> | Input[]): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.union(rows))
 	}
-	unionBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
+	unionBy<Key>(
+		o: QuerySource<Input> | Input[],
+		k: (item: Input) => Key,
+		c?: (a: Key, b: Key) => boolean
+	): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.unionBy(rows, k, c))
 	}
 	intersect(o: QuerySource<Input> | Input[]): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.intersect(rows))
 	}
-	intersectBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
+	intersectBy<Key>(
+		o: QuerySource<Input> | Input[],
+		k: (item: Input) => Key,
+		c?: (a: Key, b: Key) => boolean
+	): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.intersectBy(rows, k, c))
 	}
 	except(o: QuerySource<Input> | Input[]): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.except(rows))
 	}
-	exceptBy<Key>(o: QuerySource<Input> | Input[], k: (item: Input) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
+	exceptBy<Key>(
+		o: QuerySource<Input> | Input[],
+		k: (item: Input) => Key,
+		c?: (a: Key, b: Key) => boolean
+	): QuerySource<Input> {
 		return this.fromOther(o, (rows) => this.directSource.exceptBy(rows, k, c))
 	}
 	distinctBy<Key>(k: (item: Input) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Input> {

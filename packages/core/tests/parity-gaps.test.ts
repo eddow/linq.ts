@@ -53,12 +53,22 @@ describe('linq-parity-gaps: core provider', () => {
 			expect(err).to.be.instanceOf(InvalidOperationException)
 			expect((err as Error).message).to.contain(op === 'average' ? 'avg' : op)
 		}
-		expect(await from(users).where((u) => u.age > 100).sum((u) => u.age)).to.equal(0)
-		expect(await from(users).where((u) => u.age > 100).count()).to.equal(0)
+		expect(
+			await from(users)
+				.where((u) => u.age > 100)
+				.sum((u) => u.age)
+		).to.equal(0)
+		expect(
+			await from(users)
+				.where((u) => u.age > 100)
+				.count()
+		).to.equal(0)
 	})
 
 	it('countBy groups and counts', async () => {
-		const rows = await from(users).countBy((u) => u.department).toArray()
+		const rows = await from(users)
+			.countBy((u) => u.department)
+			.toArray()
 		const byKey = new Map(rows.map((r) => [r.key, r.count]))
 		expect(byKey.get('HR')).to.equal(2)
 		expect(byKey.get('Eng')).to.equal(1)
@@ -77,10 +87,16 @@ describe('linq-parity-gaps: core provider', () => {
 		expect(lookup.get('Eng')).to.have.length(1)
 		expect(await from([1, 2, 2, 3]).toHashSet()).to.deep.equal(new Set([1, 2, 3]))
 		expect(await from([1, 2]).toList()).to.deep.equal([1, 2])
-		expect(await from([1, 2]).cast((x) => String(x)).toArray()).to.deep.equal(['1', '2'])
+		expect(
+			await from([1, 2])
+				.cast((x) => String(x))
+				.toArray()
+		).to.deep.equal(['1', '2'])
 		const mixed: (number | string)[] = [1, 'a', 2, 'b']
 		expect(
-			await from(mixed).ofType((x): x is string => typeof x === 'string').toArray()
+			await from(mixed)
+				.ofType((x): x is string => typeof x === 'string')
+				.toArray()
 		).to.deep.equal(['a', 'b'])
 	})
 
@@ -93,10 +109,9 @@ describe('linq-parity-gaps: core provider', () => {
 	it('comparer-aware keyed ops honor custom equality', async () => {
 		const ci = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 		expect(
-			await from(['A', 'a', 'B']).distinctBy(
-				(s) => s,
-				ci
-			).toArray()
+			await from(['A', 'a', 'B'])
+				.distinctBy((s) => s, ci)
+				.toArray()
 		).to.deep.equal(['A', 'B'])
 		expect(
 			await from([{ k: 'A', v: 1 }])

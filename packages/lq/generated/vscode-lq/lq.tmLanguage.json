@@ -1,0 +1,30 @@
+{
+  "name": "lq",
+  "scopeName": "source.lq",
+  "patterns": [
+    {
+      "include": "#placeholder"
+    },
+    {
+      "include": "#clause"
+    },
+    {
+      "include": "#contextual"
+    }
+  ],
+  "repository": {
+    "placeholder": {
+      "match": "\\$\\{[^}]*\\}",
+      "name": "variable.other.placeholder.lq"
+    },
+    "clause": {
+      "match": "\\b(from|where|orderby|select|join|group|let)\\b",
+      "name": "keyword.clause.lq"
+    },
+    "contextual": {
+      "match": "\\b(in|on|equals|by|into|ascending|descending)\\b",
+      "name": "keyword.contextual.lq"
+    }
+  },
+  "version": "0.1.0"
+}

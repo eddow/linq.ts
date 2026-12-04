@@ -2,7 +2,7 @@ import { from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
 import type { KnexQuerySource } from '../src/index'
 import { arrayUsers, sortRows } from './parity-fixture'
-import { clearQueries, executedQueries, provider, type Department, type User } from './provider'
+import { clearQueries, type Department, executedQueries, provider, type User } from './provider'
 
 type AnyJoin = (
 	inner: unknown,
@@ -20,9 +20,7 @@ describe('query-language-parity: composable subqueries', () => {
 
 	it('join of a filtered inner embeds one aliased subquery statement', async () => {
 		const inner = provider.from<User>('users').where((u) => u.age > 28)
-		const remote = await (
-			provider.from<User>('users').join as unknown as AnyJoin
-		)(
+		const remote = await (provider.from<User>('users').join as unknown as AnyJoin)(
 			inner,
 			(u) => u.department,
 			(u) => u.department,
@@ -87,7 +85,10 @@ describe('query-language-parity: composable subqueries', () => {
 	})
 
 	it('union of ordered+paged branches wraps and stays one statement', async () => {
-		const left = provider.from<User>('users').orderBy((u) => u.age).take(2)
+		const left = provider
+			.from<User>('users')
+			.orderBy((u) => u.age)
+			.take(2)
 		const right = provider.from<User>('users').where((u) => u.department === 'IT')
 		const remote = await left.union(right).toArray()
 		expect(remote.length).to.be.greaterThan(0)

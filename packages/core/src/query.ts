@@ -38,9 +38,9 @@ export function stableKey(value: unknown): string {
 }
 
 /** Element accessors mirror C#: throwing variants vs OrDefault (dft ?? null). */
-type Await<Async extends boolean, T> = Async extends true ? Promise<T> : T;
+type Await<Async extends boolean, T> = Async extends true ? Promise<T> : T
 /** Same flavour as the receiver: `QuerySource` when async, `SyncQuerySource` when sync. */
-type SameFlavor<Async extends boolean, T> = Async extends true ? QuerySource<T> : SyncQuerySource<T>;
+type SameFlavor<Async extends boolean, T> = Async extends true ? QuerySource<T> : SyncQuerySource<T>
 
 /** Single shape shared by async (`QuerySource`) and sync (`SyncQuerySource`) sequences.
  * `Async=true` awaits terminals; `Async=false` returns values directly.
@@ -92,10 +92,7 @@ interface QueryShape<Input, Async extends boolean, Self> {
 		keySelector: (item: Input) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): Self
-	distinctBy<Key>(
-		keySelector: (item: Input) => Key,
-		comparer?: (a: Key, b: Key) => boolean
-	): Self
+	distinctBy<Key>(keySelector: (item: Input) => Key, comparer?: (a: Key, b: Key) => boolean): Self
 	reverse(): Self
 	append(item: Input): Self
 	prepend(item: Input): Self
@@ -283,10 +280,7 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 	): QuerySource<Input> {
 		throw new Error('exceptBy must be implemented by the provider')
 	}
-	distinctBy<Key>(
-		_k: (item: Input) => Key,
-		_c?: (a: Key, b: Key) => boolean
-	): QuerySource<Input> {
+	distinctBy<Key>(_k: (item: Input) => Key, _c?: (a: Key, b: Key) => boolean): QuerySource<Input> {
 		throw new Error('distinctBy must be implemented by the provider')
 	}
 	reverse(): QuerySource<Input> {
@@ -393,7 +387,8 @@ export abstract class BaseQuerySource<Input> implements QuerySource<Input> {
 	): Promise<Map<Key, Element>> {
 		const rows = await this.toArray()
 		const out = new Map<Key, Element>()
-		for (const row of rows) out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as Element)
+		for (const row of rows)
+			out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as Element)
 		return out
 	}
 	async toLookup<Key, Element = Input>(

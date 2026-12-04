@@ -53,13 +53,29 @@ describe('linq-parity-gaps: knex provider', () => {
 			expect((err as Error)?.name).to.equal('InvalidOperationException')
 			expect((err as Error)?.message).to.contain(op === 'average' ? 'avg' : op)
 		}
-		expect(await provider.from<User>('users').where((u) => u.age > 100).sum((u) => u.age)).to.equal(0)
-		expect(await provider.from<User>('users').where((u) => u.age > 100).count()).to.equal(0)
+		expect(
+			await provider
+				.from<User>('users')
+				.where((u) => u.age > 100)
+				.sum((u) => u.age)
+		).to.equal(0)
+		expect(
+			await provider
+				.from<User>('users')
+				.where((u) => u.age > 100)
+				.count()
+		).to.equal(0)
 	})
 
 	it('countBy matches Array headcount', async () => {
-		const remote = await (provider.from<User>('users').countBy((u) => u.department) as unknown as { toArray(): Promise<{ key: string; count: number }[]> }).toArray()
-		const local = await fromArray(arrayUsers).countBy((u) => u.department).toArray()
+		const remote = await (
+			provider.from<User>('users').countBy((u) => u.department) as unknown as {
+				toArray(): Promise<{ key: string; count: number }[]>
+			}
+		).toArray()
+		const local = await fromArray(arrayUsers)
+			.countBy((u) => u.department)
+			.toArray()
 		expect(sortRows(remote)).to.deep.equal(sortRows(local))
 		expect(executedQueries[executedQueries.length - 1].sql.toLowerCase()).to.contain('group by')
 	})
@@ -74,9 +90,15 @@ describe('linq-parity-gaps: knex provider', () => {
 		expect(names.get(2)).to.equal('Bob')
 		const lookup = await provider.from<User>('users').toLookup((u) => u.department)
 		expect(lookup.get('HR')).to.have.length(2)
-		const set = await provider.from<User>('users').select((u) => u.department).toHashSet()
+		const set = await provider
+			.from<User>('users')
+			.select((u) => u.department)
+			.toHashSet()
 		expect([...set].sort()).to.deep.equal(['HR', 'IT'])
-		const list = await provider.from<User>('users').where((u) => u.age > 28).toList()
+		const list = await provider
+			.from<User>('users')
+			.where((u) => u.age > 28)
+			.toList()
 		expect(list.map((r) => r.name).sort()).to.deep.equal(['Bob', 'Charlie'])
 		const casted = await provider
 			.from<User>('users')
@@ -87,19 +109,33 @@ describe('linq-parity-gaps: knex provider', () => {
 		// typeof-guard is not translatable SQL: assert explicit rejection.
 		let ofTypeErr: unknown = null
 		try {
-			provider.from<User>('users').select((u) => u.name).ofType((x): x is string => typeof x === 'string')
+			provider
+				.from<User>('users')
+				.select((u) => u.name)
+				.ofType((x): x is string => typeof x === 'string')
 		} catch (e) {
 			ofTypeErr = e
 		}
 		expect((ofTypeErr as Error).message).to.match(/ofType.*not translatable on Knex/)
-		const onlyStrings = await provider.from<User>('users').where((u) => u.age > 28).toArray()
+		const onlyStrings = await provider
+			.from<User>('users')
+			.where((u) => u.age > 28)
+			.toArray()
 		expect(onlyStrings).to.have.length(2)
 	})
 
 	it('order/orderDescending sort scalars on both providers', async () => {
-		const asc = await provider.from<User>('users').select((u) => u.age).order().toArray()
+		const asc = await provider
+			.from<User>('users')
+			.select((u) => u.age)
+			.order()
+			.toArray()
 		expect(asc).to.deep.equal([25, 28, 30, 35])
-		const desc = await provider.from<User>('users').select((u) => u.age).orderDescending().toArray()
+		const desc = await provider
+			.from<User>('users')
+			.select((u) => u.age)
+			.orderDescending()
+			.toArray()
 		expect(desc).to.deep.equal([35, 30, 28, 25])
 		const local = await fromArray([3, 1, 2]).order().toArray()
 		expect(local).to.deep.equal([1, 2, 3])
@@ -118,7 +154,11 @@ describe('linq-parity-gaps: knex provider', () => {
 		expect((err as Error)?.message).to.match(/comparer is not supported on Knex/)
 		let err2: unknown = null
 		try {
-			provider.from<User>('users').unionBy(provider.from<User>('users'), (u) => u.id, (a, b) => a === b)
+			provider.from<User>('users').unionBy(
+				provider.from<User>('users'),
+				(u) => u.id,
+				(a, b) => a === b
+			)
 		} catch (e) {
 			err2 = e
 		}
@@ -131,10 +171,12 @@ describe('linq-parity-gaps: knex provider', () => {
 			err3 = e
 		}
 		expect((err3 as Error)?.message).to.match(/ofType.*not translatable on Knex/)
-		const local = await fromArray(['A', 'a', 'B']).distinctBy(
-			(s) => s,
-			(a, b) => a.toLowerCase() === b.toLowerCase()
-		).toArray()
+		const local = await fromArray(['A', 'a', 'B'])
+			.distinctBy(
+				(s) => s,
+				(a, b) => a.toLowerCase() === b.toLowerCase()
+			)
+			.toArray()
 		expect(local).to.deep.equal(['A', 'B'])
 	})
 })

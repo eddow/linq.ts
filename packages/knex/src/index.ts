@@ -5,7 +5,6 @@ import {
 	type DbValue,
 	DbVariable,
 	InvalidOperationException,
-	throwEmpty,
 	type JoinKind,
 	type LxValue,
 	parseGroupJoinResult,
@@ -18,6 +17,7 @@ import {
 	type QueryProvider,
 	type QuerySource,
 	type SyncQuerySource,
+	throwEmpty,
 } from '@linq.ts/core/provide'
 import type { Knex } from 'knex'
 import {
@@ -154,9 +154,7 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 					yield (row as Record<string, unknown>).value as unknown as Input
 					continue
 				}
-				const [mapped] = await postProcessKnexQuery<Record<string, unknown>>(
-					Promise.resolve([row])
-				)
+				const [mapped] = await postProcessKnexQuery<Record<string, unknown>>(Promise.resolve([row]))
 				yield mapped as unknown as Input
 			}
 		} finally {
@@ -219,10 +217,12 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 			// Unordered: COUNT probe, then the last row by offset — never
 			// materialize the full set. Empty table throws InvalidOperation.
 			const total = await q.count()
-			if (total === 0)
-				throw new InvalidOperationException('Sequence contains no elements (last)')
+			if (total === 0) throw new InvalidOperationException('Sequence contains no elements (last)')
 			const rows = await postProcessKnexQuery<Input>(
-				q.state.query.clone().offset(total - 1).limit(1)
+				q.state.query
+					.clone()
+					.offset(total - 1)
+					.limit(1)
 			)
 			if (rows.length === 0)
 				throw new InvalidOperationException('Sequence contains no elements (last)')
@@ -836,9 +836,7 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		// outer scope addresses the grouped rows. Non-grouped outers keep
 		// the existing builder path (byte-identical SQL).
 		const outerNeedsWrap = this.state.query.toSQL().sql.toLowerCase().includes('group by')
-		const outerAlias = outerNeedsWrap
-			? `__sqo${this.state.subqueryCount}`
-			: this.state.rootAlias
+		const outerAlias = outerNeedsWrap ? `__sqo${this.state.subqueryCount}` : this.state.rootAlias
 		const outerBase: (query: Knex.QueryBuilder) => Knex.QueryBuilder = outerNeedsWrap
 			? () => this.wrapSelfAsSubquery(outerAlias)
 			: (query) => query
@@ -860,15 +858,14 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 			innerSubquery != null
 				? { joinCount: this.state.joinCount + 1, subqueryCount: this.state.subqueryCount + 1 }
 				: { joinCount: this.state.joinCount + 1 }
-		const withWrap =
-			outerNeedsWrap
-				? {
-						...patch,
-						rootAlias: outerAlias,
-						hasSubqueryRoot: true,
-						subqueryCount: (patch.subqueryCount ?? this.state.subqueryCount) + 1,
-					}
-				: patch
+		const withWrap = outerNeedsWrap
+			? {
+					...patch,
+					rootAlias: outerAlias,
+					hasSubqueryRoot: true,
+					subqueryCount: (patch.subqueryCount ?? this.state.subqueryCount) + 1,
+				}
+			: patch
 		return this.cloneWith(clause, withWrap) as unknown as KnexQuerySource<Result>
 	}
 	groupBy<Key extends LxValue, Result>(
@@ -897,9 +894,7 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 		return knex
 			.queryBuilder()
 			.select('*')
-			.from(
-				knex.raw(`(${built.sql}) as ??`, [...(built.bindings as never[]), alias] as never)
-			)
+			.from(knex.raw(`(${built.sql}) as ??`, [...(built.bindings as never[]), alias] as never))
 	}
 	aggregateBy<Key, Acc>(
 		_k: (item: Input) => Key,
@@ -956,11 +951,15 @@ export class KnexQuerySource<Input> extends BaseQuerySource<Input> {
 			const rows = await this.materializeInputRows()
 			return rows.map((r) => (fn as (x: Input) => Output)(r))
 		}
-		return (this.fromRowsClient as unknown as (fn: () => Promise<Output[]>) => QuerySource<Output>)(run)
+		return (this.fromRowsClient as unknown as (fn: () => Promise<Output[]>) => QuerySource<Output>)(
+			run
+		)
 	}
 	ofType<Output extends Input>(guard: (item: Input) => item is Output): QuerySource<Output> {
 		try {
-			return this.where(guard as unknown as (item: Input) => boolean) as unknown as QuerySource<Output>
+			return this.where(
+				guard as unknown as (item: Input) => boolean
+			) as unknown as QuerySource<Output>
 		} catch (e) {
 			throw new Error(
 				`ofType() guard is not translatable on Knex: ${(e as Error).message}. Materialize with toArray() first`
@@ -1158,14 +1157,13 @@ class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
 		return KnexClientRowsQuerySource.fromSync(this, (s) => s.orderDescending())
 	}
 	countBy<Key>(k: (item: T) => Key): QuerySource<{ key: Key; count: number }> {
-		return KnexClientRowsQuerySource.fromSync(this, (s) =>
-			s.countBy(k)
-		) as unknown as QuerySource<{ key: Key; count: number }>
+		return KnexClientRowsQuerySource.fromSync(this, (s) => s.countBy(k)) as unknown as QuerySource<{
+			key: Key
+			count: number
+		}>
 	}
 	cast<O>(fn: (item: T) => O): QuerySource<O> {
-		return KnexClientRowsQuerySource.fromSync(this, (s) =>
-			s.cast(fn)
-		) as unknown as QuerySource<O>
+		return KnexClientRowsQuerySource.fromSync(this, (s) => s.cast(fn)) as unknown as QuerySource<O>
 	}
 	ofType<O extends T>(guard: (item: T) => item is O): QuerySource<O> {
 		return KnexClientRowsQuerySource.fromSync(this, (s) =>

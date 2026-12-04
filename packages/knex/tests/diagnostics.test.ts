@@ -20,7 +20,11 @@ describe('query-language-parity: deferred diagnostics', () => {
 	})
 
 	it('toSQL() shows LIMIT 2 OFFSET 1 with bound parameters and executes nothing', () => {
-		const q = provider.from<User>('users').orderBy((u) => u.age).skip(1).take(2)
+		const q = provider
+			.from<User>('users')
+			.orderBy((u) => u.age)
+			.skip(1)
+			.take(2)
 		const plan = q.toSQL()
 		expect(plan.sql.toLowerCase()).to.contain('limit')
 		expect(plan.sql.toLowerCase()).to.contain('offset')

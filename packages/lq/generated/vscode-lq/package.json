@@ -1,0 +1,13 @@
+{
+  "name": "vscode-lq",
+  "version": "0.1.0",
+  "contributes": {
+    "grammars": [
+      {
+        "language": "lq",
+        "scopeName": "source.lq",
+        "path": "./lq.tmLanguage.json"
+      }
+    ]
+  }
+}
