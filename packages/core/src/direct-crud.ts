@@ -101,21 +101,32 @@ type DirectFrom<Source> =
  * Provider view whose writable `from()` roots also expose {@link DirectWrites}.
  *
  * NOTE: `Omit` copies only the public surface — protected members (e.g.
- * `ACud.doExecute`) are dropped. That is fine for provider-agnostic use
- * (the tests wrap object literals), but a concrete class wrapper that must
- * stay assignable to its class MUST declare an explicit
- * `interface DirectX extends X { from(...) }` instead (see
- * `DirectMemCrudProvider`) — otherwise typecheck rejects it as missing the
- * protected members.
+ * `ACud.doExecute`) are dropped. Userland composition that must stay
+ * assignable to a concrete provider class MUST declare an explicit
+ * `interface DirectX extends X { from(...) }` at the composition site —
+ * neither the provider nor the engine ships such a coupling.
  */
 export type DirectProvider<Provider extends { from: (...args: any[]) => QuerySource<any> }> = Omit<
 	Provider,
 	'from'
 > & {
+	/**
+	 * Object collections: the engine wraps writable roots, so direct
+	 * methods are statically available. (`Entry[] | Set<Entry>` is the
+	 * documented object-collection convention — not a provider import.)
+	 */
+	from<Entry extends object>(
+		source: Entry[] | Set<Entry>
+	): WriteTarget<Entry, any> & DirectWrites<Entry>
+	/** Everything else: the provider's own root type (read-only, unwrapped). */
 	from(...args: Parameters<Provider['from']>): DirectFrom<ReturnType<Provider['from']>>
 }
 
-/** Return a provider view whose writable `from()` roots expose direct writes. */
+/**
+ * Compose engine + provider in userland: wrap any provider's writable `from()`
+ * roots with {@link DirectWrites}. Neither side imports the other — both only
+ * share the `cud.ts`/`query.ts` contracts.
+ */
 export const directCrud = cached1(
 	<Provider extends CUD<any> & { from: (...args: any[]) => QuerySource<any> }>(
 		executor: Provider

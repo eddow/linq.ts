@@ -2,13 +2,21 @@
 
 ## Purpose
 
-Provides in-memory queries and writes over arrays and sets, with staged transactions for object entries, plus a provider-agnostic mixin that exposes the same writes as direct root methods.
+Provides in-memory queries and writes over arrays and sets, with staged transactions for object entries. A provider-agnostic engine (see `./direct` entry) exposes the same writes as direct root methods through userland composition — the provider itself ships no engine.
 
 ## Requirements
 
+### Requirement: Engine / provider separation
+
+Providers (`mem`, `knex`, ...) SHALL NOT import engines (`direct`, ...), and engines SHALL NOT import providers. Both sides SHALL only share the `cud.ts` / `query.ts` contracts. Composition (`directCrud(provider)`, future `efLight(provider)`) SHALL happen in userland. The shared `MemCrudProvider.instance` SHALL be the plain provider; a `DirectWrites` mixin SHALL only appear on roots of a userland-composed view.
+
+#### Scenario: Plain roots stay engine-free
+- **WHEN** calling `MemCrudProvider.instance.from(rows)` or free `from(rows)`
+- **THEN** the root exposes no `DirectWrites` methods (`'update' in root` is false); only `directCrud(provider).from(rows)` does.
+
 ### Requirement: Direct write mixin
 
-`directCrud(provider)` SHALL return a stable (identity-memoized) provider view whose writable `from()` roots additionally expose `DirectWrites<Entry>` (`insert` / `update` / `delete` / `upsert` / `mergeFrom`, each with a `*Returning` variant), delegating to the provider's `execute` / `executeReturning` with the root as target. Read-only roots SHALL be returned unwrapped. `DirectProvider` SHALL preserve the wrapped provider's assignability contract: concrete class wrappers MUST use `interface extends`, not `Omit`, so protected `ACud` members are kept.
+`directCrud(provider)` SHALL return a stable (identity-memoized) provider view whose writable `from()` roots additionally expose `DirectWrites<Entry>` (`insert` / `update` / `delete` / `upsert` / `mergeFrom`, each with a `*Returning` variant), delegating to the provider's `execute` / `executeReturning` with the root as target. Read-only roots SHALL be returned unwrapped. Userland composition that must stay assignable to a concrete provider class SHALL declare an explicit `interface DirectX extends X { from(...) }` at the composition site (`Omit` drops protected `ACud` members); neither provider nor engine ships such a coupling.
 
 #### Scenario: Direct methods delegate
 - **WHEN** calling `table.update(match, patch)` on a wrapped writable root

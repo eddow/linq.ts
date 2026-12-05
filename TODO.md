@@ -9,3 +9,6 @@
 - google sheets
 - lq cud?
 - entities crud-engine
+- dogfood
+- lq notation idea: `u.{ p1: u.v.calculated, aKey, bKey }` => `{ p1: u.v.calculated, aKey: u.aKey, bKey: u.bKey }`
+- direct-crud & transactions

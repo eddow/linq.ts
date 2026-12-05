@@ -8,7 +8,6 @@ import type {
 	WriteTarget,
 } from './cud'
 import { ACud } from './cud'
-import { type DirectWrites, directCrud } from './direct-crud'
 import {
 	DirectQuerySource,
 	empty,
@@ -419,9 +418,15 @@ export class MemCrudProvider
 	private constructor() {
 		super()
 	}
-	private static readonly shared = new MemCrudProvider()
-	static get instance(): DirectMemCrudProvider {
-		return directCrud(MemCrudProvider.shared) as unknown as DirectMemCrudProvider
+	private static shared: MemCrudProvider | undefined
+	/** Plain shared in-memory provider (no engine mixed in). */
+	static get instance(): MemCrudProvider {
+		MemCrudProvider.shared ??= new MemCrudProvider()
+		// Lazy-bind provenance for free `from()`/`range()`/`repeat()`/`empty()`
+		// roots: no provider construction at module load, so read-only
+		// consumers (`mem-linq` alone) never pay for the provider either.
+		setDefaultMemOwner(MemCrudProvider.shared)
+		return MemCrudProvider.shared
 	}
 	from<Entry extends object>(source: MemHandle<Entry>): MemCrudSource<Entry>
 	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
@@ -466,29 +471,12 @@ export class MemCrudProvider
 	}
 }
 
-/** Shared memory provider whose mutable object roots expose direct writes.
- *
- * An `interface extends` (not `Omit`) so protected `ACud` members are kept and
- * the wrapped singleton stays assignable to `MemCrudProvider`.
- */
-export interface DirectMemCrudProvider extends MemCrudProvider {
-	from<Entry extends object>(source: MemHandle<Entry>): MemCrudSource<Entry> & DirectWrites<Entry>
-	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
-}
-
 /** Use the shared provider for mutable object collections and query other iterables. */
-export function from<Entry extends object>(
-	source: MemHandle<Entry>
-): MemCrudSource<Entry> & DirectWrites<Entry>
+export function from<Entry extends object>(source: MemHandle<Entry>): MemCrudSource<Entry>
 export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
 export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
 	return MemCrudProvider.instance.from(source)
 }
-
-const sharedMemProvider = MemCrudProvider.instance
-
-// Share provenance between provider factories and free `from()` roots.
-setDefaultMemOwner(sharedMemProvider)
 
 /**
  * Staged in-memory transaction sharing the parent owner; commit swaps copies in place.

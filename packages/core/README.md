@@ -27,7 +27,9 @@ const first = from(users).first((u) => u.name === 'Alice')
 | `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/upsert/mergeFrom` + `*Returning`), `DirectProvider` view type. |
 | `src/utils.ts` | `mapObject`, `cached1` (identity memo), `overProto` (proxy mixin keeping `this` bound). |
 | `src/parse.ts` + `src/nodes.ts` + `src/lx-types.ts` | Lambda → IR: `where(u => …)` / `select` / `join` / `groupBy` compile via `acorn` to `DbValue` (`DbVariable` columns, `DbAtom` literals, `DbOperator` ops). Full operator catalog in `src/operations.ts`. |
-| `src/provide.ts` | Provider re-export barrel (`./index` + `lx-types` + `mem` + `mem-linq` + `parse` + `query`). Import path for providers: `@linq.ts/core/provide`. |
+| `src/index.ts` | **End-user entry** (`@linq.ts/core`): mem access (`from()` mem overload — writable for object collections, `MemCrudProvider`, read-only roots) + `QuerySource` shapes + CUD command *types*. Ships the plain provider only; compose with `./direct` in userland for root methods. No `parse`/`acorn`. |
+| `src/provide.ts` | **Provider entry** (`@linq.ts/core/provide`): everything a library (knex, EF-light) needs — shapes, parsing (`parse`/`acorn`), engines, mem. Import path for providers. |
+| `src/direct.ts` | **Cud-engine entry** (`@linq.ts/core/direct`): one engine today — `directCrud` + `DirectWrites` + `DirectProvider` + CUD command types. Future engines (entity-framework-light) add `./<engine>` siblings. Engines import no provider; compose in userland: `directCrud(provider)`. |
 
 ## Sync vs async
 

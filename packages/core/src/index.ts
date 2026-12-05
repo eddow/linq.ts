@@ -1,8 +1,44 @@
-export * from './cud'
-export * from './direct-crud'
+// End-user surface: in-memory query roots plus the writable `MemCrudProvider`.
+//
+// `from(...)` here is the mem overload — writable for object collections,
+// read-only otherwise — so `export from(...) { return MemProvider.from(...) }`
+// holds by construction. Ships the plain provider only; compose with an engine
+// in userland (`directCrud(MemCrudProvider.instance)` from `./direct`) for
+// `insert/update/...` methods on roots.
+// Also re-exports the `QuerySource` shapes end-users program against, so this
+// entry replaces `./query` for consumers.
+
+export type {
+	CUD,
+	Match,
+	Patch,
+	Transaction,
+	TransactionalCUD,
+	WriteCommand,
+	WriteTarget,
+} from './cud'
 export * from './mem'
-// `from`: `mem`'s writable-root overloads win over the read-only `mem-linq`
-// root factory; both modules export the name.
-export { from } from './mem'
-export * from './mem-linq'
-export * from './query'
+export { DirectQuerySource, empty, MemQuerySource, range, repeat } from './mem-linq'
+export {
+	assertIterableRoot,
+	buildDictionary,
+	buildHashSet,
+	buildLookup,
+	compareBy,
+	elementAtOrDefaultImpl,
+	firstOrDefaultImpl,
+	InvalidOperationException,
+	type IterableRoot,
+	type JoinKind,
+	lastOrDefaultImpl,
+	type Ordering,
+	type QueryProvider,
+	type QuerySource,
+	type SyncQuerySource,
+	singleOrDefaultImpl,
+	stableKey,
+	throwEmpty,
+	throwMoreThanOne,
+	throwOutOfRange,
+	validateIndexArg,
+} from './query'

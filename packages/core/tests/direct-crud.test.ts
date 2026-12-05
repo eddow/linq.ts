@@ -1,5 +1,7 @@
 import { expect } from 'chai'
-import { type CUD, directCrud, from, MemCrudProvider, type WriteTarget } from '../src'
+import type { CUD, WriteTarget } from '../src'
+import { from, MemCrudProvider } from '../src'
+import { directCrud } from '../src/direct'
 
 describe('directCrud', () => {
 	it('keeps direct methods bound to their executor', async () => {
@@ -59,15 +61,19 @@ describe('directCrud', () => {
 	})
 
 	for (const kind of ['array', 'set']) {
-		it(`updates a live ${kind} through its owning provider`, async () => {
+		it(`updates a live ${kind} through a composed engine + provider`, async () => {
 			const rows = [
 				{ age: 11, gifts: 1 },
 				{ age: 9, gifts: 0 },
 			]
-			const provider = MemCrudProvider.instance
+			const plain = MemCrudProvider.instance
+			const provider = directCrud(plain)
 			const table = provider.from(kind === 'array' ? rows : new Set(rows))
 			const view = table.where((child) => child.age > 10)
 
+			// The composed view is its own executor identity: roots it creates
+			// are owned by the view (foreign to the plain provider's roots,
+			// so cross-executor writes still reject — same store, distinct owner).
 			expect(table.owner).to.equal(provider)
 			expect(
 				await table.update(
@@ -78,15 +84,18 @@ describe('directCrud', () => {
 			expect(rows.map((child) => child.gifts)).to.deep.equal([2, 0])
 			expect((await view.first()).gifts).to.equal(2)
 			expect('update' in view).to.equal(false)
+			expect('update' in plain.from(rows)).to.equal(false)
 			expect('update' in provider.from(rows)).to.equal(true)
 
 			expect(await table.update({}, { gifts: 3 }, { allowFullTable: true })).to.equal(2)
 		})
 	}
 
-	it('adds all write methods to the shared provider root', async () => {
-		const provider = MemCrudProvider.instance
-		expect(MemCrudProvider.instance).to.equal(provider)
+	it('adds all write methods via userland composition', async () => {
+		const plain = MemCrudProvider.instance
+		const provider = directCrud(plain)
+		expect(directCrud(plain)).to.equal(provider)
+		expect(provider.owner).to.equal(provider)
 		const rows = [{ id: 1, gifts: 0 }]
 		const table = provider.from(rows)
 		expect(table.owner).to.equal(provider)
@@ -127,12 +136,11 @@ describe('directCrud', () => {
 		])
 	})
 
-	it('uses the shared CRUD provider for free from on object collections', async () => {
+	it('plain roots stay engine-free; free from shares the provider owner', async () => {
 		const rows = [{ id: 1 }]
 		const target = from(rows)
 		expect(target.owner).to.equal(MemCrudProvider.instance)
-		expect(await target.update({ id: 1 }, { id: 2 })).to.equal(1)
-		expect(rows[0].id).to.equal(2)
+		expect('update' in target).to.equal(false)
 		expect('handle' in from([1, 2])).to.equal(false)
 		expect(
 			'handle' in
