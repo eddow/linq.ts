@@ -1,11 +1,12 @@
 import {
-	DirectQuerySource,
 	AQuerySource,
 	DbObject,
 	DbOperator,
 	type DbValue,
 	DbVariable,
+	DirectQuerySource,
 	InvalidOperationException,
+	type IterableRoot,
 	type JoinKind,
 	type LxValue,
 	parseGroupJoinResult,
@@ -17,7 +18,6 @@ import {
 	parseValue,
 	type QueryProvider,
 	type QuerySource,
-	type IterableRoot,
 	type SyncQuerySource,
 	stableKey,
 	throwEmpty,
@@ -316,9 +316,7 @@ export class KnexQuerySource<Entry> extends AQuerySource<Entry> {
 	private toRows(other: QuerySource<Entry> | IterableRoot<Entry>): Promise<Entry[]> {
 		if (isKnexSource(other)) return (other as QuerySource<Entry>).toArray() as Promise<Entry[]>
 		if (isSyncSource(other))
-			return Promise.resolve(
-				(other as unknown as { toArray(): Entry[] }).toArray()
-			)
+			return Promise.resolve((other as unknown as { toArray(): Entry[] }).toArray())
 		return Promise.resolve([...(other as Iterable<Entry>)])
 	}
 	private setOp(
@@ -368,7 +366,12 @@ export class KnexQuerySource<Entry> extends AQuerySource<Entry> {
 			throw new Error('comparer is not supported on Knex: materialize with toArray() first')
 		if (!isKnexSource(other))
 			return this.fromRowsClient(async () =>
-				this.applyClientSetBy(await this.materializeInputRows(), await this.toRows(other), keySelector, 'union')
+				this.applyClientSetBy(
+					await this.materializeInputRows(),
+					await this.toRows(other),
+					keySelector,
+					'union'
+				)
 			)
 		// Keyed union in one statement: UNION ALL the two branches, then keep the
 		// first row per key with ROW_NUMBER() outside the union (so both branches
@@ -423,7 +426,12 @@ export class KnexQuerySource<Entry> extends AQuerySource<Entry> {
 			throw new Error('comparer is not supported on Knex: materialize with toArray() first')
 		if (!isKnexSource(other))
 			return this.fromRowsClient(async () =>
-				this.applyClientSetBy(await this.materializeInputRows(), await this.toRows(other), keySelector, 'intersect')
+				this.applyClientSetBy(
+					await this.materializeInputRows(),
+					await this.toRows(other),
+					keySelector,
+					'intersect'
+				)
 			)
 		// Keys present on both sides (INTERSECT of projected keys), then keep
 		// outer rows whose key is in that set — single statement via WHERE IN.
@@ -470,7 +478,12 @@ export class KnexQuerySource<Entry> extends AQuerySource<Entry> {
 			throw new Error('comparer is not supported on Knex: materialize with toArray() first')
 		if (!isKnexSource(other))
 			return this.fromRowsClient(async () =>
-				this.applyClientSetBy(await this.materializeInputRows(), await this.toRows(other), keySelector, 'except')
+				this.applyClientSetBy(
+					await this.materializeInputRows(),
+					await this.toRows(other),
+					keySelector,
+					'except'
+				)
 			)
 		// Keep outer rows whose key is absent from the inner side — single
 		// statement via WHERE NOT IN. Plain-column keys only.
@@ -1302,10 +1315,10 @@ export class KnexQueryProvider implements QueryProvider {
 		if (count === 0) return this.empty<number>()
 		const knex = this.knex
 		const last = start + count - 1
-		const body = knex.raw(
-			'select ? as value union all select value + 1 from __r where value < ?',
-			[start, last]
-		)
+		const body = knex.raw('select ? as value union all select value + 1 from __r where value < ?', [
+			start,
+			last,
+		])
 		const query = knex.queryBuilder().withRecursive('__r', body).select('value').from('__r')
 		const src = new KnexQuerySource<number>(knex, '__range', {
 			...initialKnexState<number>(knex, '__range'),
@@ -1330,7 +1343,9 @@ export class KnexQueryProvider implements QueryProvider {
 						.queryBuilder()
 						.withRecursive(
 							'__r',
-							knex.raw('select 1 as value union all select value + 1 from __r where value < ?', [count])
+							knex.raw('select 1 as value union all select value + 1 from __r where value < ?', [
+								count,
+							])
 						)
 						.select('value')
 						.from('__r')

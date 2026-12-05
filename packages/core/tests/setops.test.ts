@@ -1,12 +1,5 @@
 import { expect } from 'chai'
-import {
-	ArrayQueryProvider,
-	DirectQuerySource,
-	empty,
-	from,
-	range,
-	repeat,
-} from '../src'
+import { MemCrudProvider, type DirectQuerySource, empty, from, range, repeat } from '../src'
 
 function* genOf<T>(rows: T[]): Generator<T> {
 	yield* rows
@@ -17,7 +10,6 @@ function isOneShot<T>(rows: Iterable<T>): boolean {
 	const b = [...rows].length
 	return a > 0 && b === 0
 }
-
 
 const users = [
 	{ id: 1, name: 'Alice', age: 25 },
@@ -151,23 +143,56 @@ describe('set operations + windows', () => {
 		const arr = await from(users).where(over25).select(names).toArray()
 		expect(await from(new Set(users)).where(over25).select(names).toArray()).to.deep.equal(arr)
 		expect(await from(genOf(users)).where(over25).select(names).toArray()).to.deep.equal(arr)
-		expect(await from(users).union(new Set([{ id: 9, name: 'X', age: 99 }])).toArray()).to.have.length(4)
-		expect(await from(users).union(genOf([{ id: 9, name: 'X', age: 99 }])).toArray()).to.have.length(4)
-		expect(await from([1, 2, 3]).intersect(new Set([2, 3, 4])).toArray()).to.deep.equal([2, 3])
-		expect(await from([1, 2, 3]).intersect(genOf([2, 3, 4])).toArray()).to.deep.equal([2, 3])
-		expect(await from([1, 2, 3]).except(new Set([2])).toArray()).to.deep.equal([1, 3])
-		expect(await from([1, 2, 3]).except(genOf([2])).toArray()).to.deep.equal([1, 3])
+		expect(
+			await from(users)
+				.union(new Set([{ id: 9, name: 'X', age: 99 }]))
+				.toArray()
+		).to.have.length(4)
+		expect(
+			await from(users)
+				.union(genOf([{ id: 9, name: 'X', age: 99 }]))
+				.toArray()
+		).to.have.length(4)
+		expect(
+			await from([1, 2, 3])
+				.intersect(new Set([2, 3, 4]))
+				.toArray()
+		).to.deep.equal([2, 3])
+		expect(
+			await from([1, 2, 3])
+				.intersect(genOf([2, 3, 4]))
+				.toArray()
+		).to.deep.equal([2, 3])
+		expect(
+			await from([1, 2, 3])
+				.except(new Set([2]))
+				.toArray()
+		).to.deep.equal([1, 3])
+		expect(
+			await from([1, 2, 3])
+				.except(genOf([2]))
+				.toArray()
+		).to.deep.equal([1, 3])
 		expect(
 			await from(users)
 				.exceptBy(new Set([{ id: 9, name: 'X', age: 25 }]), (u) => u.age)
 				.toArray()
 		).to.deep.equal([{ id: 2, name: 'Bob', age: 30 }])
-		expect(await from([1, 2]).concat(new Set([2, 3])).toArray()).to.deep.equal([1, 2, 2, 3])
-		expect(await from([1, 2]).concat(genOf([2, 3])).toArray()).to.deep.equal([1, 2, 2, 3])
-		expect(await from([1, 2, 3]).zip(new Set(['a', 'b']), (n, s) => `${n}${s}`).toArray()).to.deep.equal([
-			'1a',
-			'2b',
-		])
+		expect(
+			await from([1, 2])
+				.concat(new Set([2, 3]))
+				.toArray()
+		).to.deep.equal([1, 2, 2, 3])
+		expect(
+			await from([1, 2])
+				.concat(genOf([2, 3]))
+				.toArray()
+		).to.deep.equal([1, 2, 2, 3])
+		expect(
+			await from([1, 2, 3])
+				.zip(new Set(['a', 'b']), (n, s) => `${n}${s}`)
+				.toArray()
+		).to.deep.equal(['1a', '2b'])
 	})
 	it('iterable roots: string roots rejected, composition + iteration', async () => {
 		expect(() => from('abc' as never)).to.throw(/non-string Iterable/)
@@ -190,7 +215,7 @@ describe('set operations + windows', () => {
 		expect(await rp.toArray()).to.deep.equal(['x', 'x'])
 		expect(await rp.toArray()).to.deep.equal(['x', 'x'])
 		expect(await empty<number>().toArray()).to.deep.equal([])
-		expect(ArrayQueryProvider.instance()).to.equal(ArrayQueryProvider.instance())
+		expect(MemCrudProvider.instance()).to.equal(MemCrudProvider.instance())
 		const oneShot = from(genOf([1, 2, 3]))
 		expect(await oneShot.toArray()).to.deep.equal([1, 2, 3])
 		expect(await oneShot.toArray()).to.deep.equal([])

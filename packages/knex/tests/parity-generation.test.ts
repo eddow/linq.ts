@@ -16,9 +16,7 @@ describe('query-language-parity: selectMany/groupJoin/generation/aggregates', ()
 	})
 	it('generation roots are single DB-side statements (recursive CTE / 1=0)', async () => {
 		clearQueries()
-		expect(
-			await provider.range(1, 10).skip(2).take(3).toArray()
-		).to.deep.equal([3, 4, 5])
+		expect(await provider.range(1, 10).skip(2).take(3).toArray()).to.deep.equal([3, 4, 5])
 		expect(executedQueries).to.have.length(1)
 		const rangeSql = executedQueries[0].sql.toLowerCase()
 		expect(rangeSql).to.contain('with recursive')

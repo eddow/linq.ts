@@ -12,7 +12,11 @@ export type IterableRoot<Entry> = Iterable<Entry> & { charAt?: never; split?: ne
 
 /** Runtime guard for {@link IterableRoot}: rejects strings, accepts other iterables. */
 export function assertIterableRoot<Entry>(source: Iterable<Entry>, op: string): void {
-	if (typeof source === 'string' || source == null || typeof source[Symbol.iterator] !== 'function') {
+	if (
+		typeof source === 'string' ||
+		source == null ||
+		typeof source[Symbol.iterator] !== 'function'
+	) {
 		throw new Error(
 			`${op}() accepts any non-string Iterable (Array, Set, generator): ` +
 				`strings are ambiguous — split/spread them into rows first.`
@@ -192,7 +196,10 @@ interface QueryShape<Entry, Async extends boolean, Self> {
 		resultSelector?: (acc: Acc) => any
 	): Await<Async, any>
 }
-export type EntryOf<Source extends { readonly entry?: unknown }> = Exclude<Source['entry'], undefined>
+export type EntryOf<Source extends { readonly entry?: unknown }> = Exclude<
+	Source['entry'],
+	undefined
+>
 
 export interface QuerySource<Entry> extends QueryShape<Entry, true, QuerySource<Entry>> {
 	/** Row-by-row iteration without full buffering (cursor on remote providers). */

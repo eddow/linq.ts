@@ -1,4 +1,5 @@
-export * from './array'
+export * from './mem-linq'
+export * from './mem'
 export * from './index'
 export * from './lx-types'
 export * from './parse'

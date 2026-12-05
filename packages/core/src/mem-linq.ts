@@ -1,13 +1,12 @@
 import type { LxValue } from './lx-types'
 import {
+	assertIterableRoot,
 	compareBy,
 	InvalidOperationException,
+	type IterableRoot,
 	type JoinKind,
 	type Ordering,
-	type QueryProvider,
 	type QuerySource,
-	type IterableRoot,
-	assertIterableRoot,
 	type SyncQuerySource,
 	stableKey,
 	throwEmpty,
@@ -16,7 +15,7 @@ import {
 	validateIndexArg,
 } from './query'
 
-export { stableKey, assertIterableRoot, type IterableRoot } from './query'
+export { assertIterableRoot, type IterableRoot, stableKey } from './query'
 
 type ArrayOp<Entry> =
 	| { kind: 'where'; predicate: (entry: Entry) => boolean }
@@ -264,7 +263,9 @@ function toRows<Entry>(other: SyncQuerySource<Entry> | IterableRoot<Entry>): Ent
  * O(1) per-outer-row tests, instead of an O(n) scan per outer row.
  */
 type HasProbe<Entry> = { has(entry: Entry): boolean }
-function hasProbe<Entry>(other: SyncQuerySource<Entry> | IterableRoot<Entry>): HasProbe<Entry> | null {
+function hasProbe<Entry>(
+	other: SyncQuerySource<Entry> | IterableRoot<Entry>
+): HasProbe<Entry> | null {
 	const cand = other as Partial<HasProbe<Entry>>
 	if (other != null && typeof cand.has === 'function') return cand as HasProbe<Entry>
 	return null
@@ -1056,23 +1057,22 @@ function structuredCloneSafe<T>(v: T): T {
 }
 
 export class MemQuerySource<Entry> implements QuerySource<Entry> {
+	protected static fromDirect<Entry>(source: SyncQuerySource<Entry>): MemQuerySource<Entry> {
+		return new MemQuerySource(source)
+	}
 	static from<Entry>(source: IterableRoot<Entry>): MemQuerySource<Entry> {
 		assertIterableRoot(source as Iterable<Entry>, 'from')
 		return new MemQuerySource(new DirectQuerySource(source as Iterable<Entry>))
 	}
-	private constructor(private directSource: SyncQuerySource<Entry>) {}
-	/** The underlying sync pipeline, for provider introspection. */
+	protected constructor(private directSource: SyncQuerySource<Entry>) {}
 	get syncSource(): SyncQuerySource<Entry> {
 		return this.directSource
 	}
-	private wrap(next: SyncQuerySource<Entry>): MemQuerySource<Entry> {
-		return new MemQuerySource(next)
-	}
 	where(p: (entry: Entry) => boolean): QuerySource<Entry> {
-		return this.wrap(this.directSource.where(p))
+		return new MemQuerySource(this.directSource.where(p))
 	}
 	whereIndexed(p: (entry: Entry, index: number) => boolean): QuerySource<Entry> {
-		return this.wrap(this.directSource.whereIndexed(p))
+		return new MemQuerySource(this.directSource.whereIndexed(p))
 	}
 	select<Output>(s: (entry: Entry) => Output): QuerySource<Output> {
 		return new MemQuerySource(this.directSource.select(s))
@@ -1164,28 +1164,28 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.exceptBy(rows, k, c))
 	}
 	distinctBy<Key>(k: (entry: Entry) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Entry> {
-		return this.wrap(this.directSource.distinctBy(k, c))
+		return new MemQuerySource(this.directSource.distinctBy(k, c))
 	}
 	reverse(): QuerySource<Entry> {
-		return this.wrap(this.directSource.reverse())
+		return new MemQuerySource(this.directSource.reverse())
 	}
 	append(entry: Entry): QuerySource<Entry> {
-		return this.wrap(this.directSource.append(entry))
+		return new MemQuerySource(this.directSource.append(entry))
 	}
 	prepend(entry: Entry): QuerySource<Entry> {
-		return this.wrap(this.directSource.prepend(entry))
+		return new MemQuerySource(this.directSource.prepend(entry))
 	}
 	skipWhile(p: (entry: Entry) => boolean): QuerySource<Entry> {
-		return this.wrap(this.directSource.skipWhile(p))
+		return new MemQuerySource(this.directSource.skipWhile(p))
 	}
 	takeWhile(p: (entry: Entry) => boolean): QuerySource<Entry> {
-		return this.wrap(this.directSource.takeWhile(p))
+		return new MemQuerySource(this.directSource.takeWhile(p))
 	}
 	skipLast(n: number): QuerySource<Entry> {
-		return this.wrap(this.directSource.skipLast(n))
+		return new MemQuerySource(this.directSource.skipLast(n))
 	}
 	takeLast(n: number): QuerySource<Entry> {
-		return this.wrap(this.directSource.takeLast(n))
+		return new MemQuerySource(this.directSource.takeLast(n))
 	}
 	chunk(s: number): QuerySource<Entry[]> {
 		return new MemQuerySource(this.directSource.chunk(s))
@@ -1202,7 +1202,8 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 			return new MemQuerySource((this.directSource as DirectQuerySource<Entry>).zip(maybeDirect, s))
 		}
 		const maybeSync = (o as unknown as { syncSource?: SyncQuerySource<Other> }).syncSource
-		if (maybeSync) return new MemQuerySource((this.directSource as DirectQuerySource<Entry>).zip(maybeSync, s))
+		if (maybeSync)
+			return new MemQuerySource((this.directSource as DirectQuerySource<Entry>).zip(maybeSync, s))
 		if (isAsyncSource(o)) {
 			throw new Error(
 				'Array zip of an async QuerySource is not supported: pass Other[] or a SubQuerySource instead'
@@ -1267,7 +1268,12 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 				'Array groupJoin of an async QuerySource is not supported: pass Inner[] or a SubQuerySource instead'
 			)
 		return new MemQuerySource(
-			(this.directSource as DirectQuerySource<Entry>).groupJoin(inner as IterableRoot<Inner>, ok, ik, r)
+			(this.directSource as DirectQuerySource<Entry>).groupJoin(
+				inner as IterableRoot<Inner>,
+				ok,
+				ik,
+				r
+			)
 		)
 	}
 	private fromOther(
@@ -1277,10 +1283,11 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		// Sync passthrough: DirectQuerySource IS a SyncQuerySource, and MemQuerySource
 		// exposes its pipeline via `syncSource`. (Checked first because Node 22+
 		// generators natively have `toArray()` — see `isSyncSource`.)
-		if ((o as unknown) instanceof DirectQuerySource) return this.wrap(f(o as unknown as DirectQuerySource<Entry>))
+		if ((o as unknown) instanceof DirectQuerySource)
+			return new MemQuerySource(f(o as unknown as DirectQuerySource<Entry>))
 		const maybeSync = (o as unknown as { syncSource?: SyncQuerySource<Entry> }).syncSource
-		if (maybeSync) return this.wrap(f(maybeSync))
-		if (isSyncSource<Entry>(o)) return this.wrap(f(o))
+		if (maybeSync) return new MemQuerySource(f(maybeSync))
+		if (isSyncSource<Entry>(o)) return new MemQuerySource(f(o))
 		// Async source: promise `toArray` with no sync iterator. (Node 22 iterables
 		// with a *native* `toArray` still have `Symbol.iterator` — plain iterables.)
 		if (isAsyncSource<Entry>(o))
@@ -1288,28 +1295,28 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 				'Array set operation over an async QuerySource is not supported: pass Entry[] or a SubQuerySource instead'
 			)
 		assertIterableRoot(o as Iterable<Entry>, 'set operation other')
-		return this.wrap(f(o as IterableRoot<Entry>))
+		return new MemQuerySource(f(o as IterableRoot<Entry>))
 	}
 	orderBy(s: (entry: Entry) => any): QuerySource<Entry> {
-		return this.wrap(this.directSource.orderBy(s))
+		return new MemQuerySource(this.directSource.orderBy(s))
 	}
 	orderByDescending(s: (entry: Entry) => any): QuerySource<Entry> {
-		return this.wrap(this.directSource.orderByDescending(s))
+		return new MemQuerySource(this.directSource.orderByDescending(s))
 	}
 	thenBy(s: (entry: Entry) => any): QuerySource<Entry> {
-		return this.wrap(this.directSource.thenBy(s))
+		return new MemQuerySource(this.directSource.thenBy(s))
 	}
 	thenByDescending(s: (entry: Entry) => any): QuerySource<Entry> {
-		return this.wrap(this.directSource.thenByDescending(s))
+		return new MemQuerySource(this.directSource.thenByDescending(s))
 	}
 	skip(n: number): QuerySource<Entry> {
-		return this.wrap(this.directSource.skip(n))
+		return new MemQuerySource(this.directSource.skip(n))
 	}
 	take(n: number): QuerySource<Entry> {
-		return this.wrap(this.directSource.take(n))
+		return new MemQuerySource(this.directSource.take(n))
 	}
 	distinct(): QuerySource<Entry> {
-		return this.wrap(this.directSource.distinct())
+		return new MemQuerySource(this.directSource.distinct())
 	}
 	join<Inner, Key, Result>(
 		inner: QuerySource<Inner> | IterableRoot<Inner>,
@@ -1338,7 +1345,13 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 				'Array join of an async QuerySource is not supported: pass Inner[] or a SubQuerySource instead'
 			)
 		return new MemQuerySource<Result>(
-			(this.directSource as DirectQuerySource<Entry>).join(inner as IterableRoot<Inner>, ok, ik, r, mode)
+			(this.directSource as DirectQuerySource<Entry>).join(
+				inner as IterableRoot<Inner>,
+				ok,
+				ik,
+				r,
+				mode
+			)
 		)
 	}
 	groupBy<Key extends LxValue, Result>(
@@ -1357,13 +1370,13 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		return new MemQuerySource(this.directSource.aggregateBy(k, s, f, c))
 	}
 	defaultIfEmpty(dft?: Entry): QuerySource<Entry> {
-		return this.wrap(this.directSource.defaultIfEmpty(dft))
+		return new MemQuerySource(this.directSource.defaultIfEmpty(dft))
 	}
 	order(): QuerySource<Entry> {
-		return this.wrap(this.directSource.order())
+		return new MemQuerySource(this.directSource.order())
 	}
 	orderDescending(): QuerySource<Entry> {
-		return this.wrap(this.directSource.orderDescending())
+		return new MemQuerySource(this.directSource.orderDescending())
 	}
 	countBy<Key>(keySelector: (entry: Entry) => Key): QuerySource<{ key: Key; count: number }> {
 		return new MemQuerySource(this.directSource.countBy(keySelector))
@@ -1424,41 +1437,22 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	}
 }
 /** Read-only in-memory source brand: `TRoot` may be any non-string `Iterable`. */
-export type RoMemSource<Entry, TRoot extends Iterable<Entry> = Iterable<Entry>> = DirectQuerySource<Entry> & {
+export type RoMemSource<
+	Entry,
+	TRoot extends Iterable<Entry> = Iterable<Entry>,
+> = DirectQuerySource<Entry> & {
 	readonly rootRef: TRoot
 }
 /** Read-write in-memory source brand: `TRoot` is a mutable container (`Entry[]`, `Set<Entry>`). */
-export type RwMemSource<Entry, TRoot extends Iterable<Entry> = Entry[] | Set<Entry>> = DirectQuerySource<Entry> & {
+export type RwMemSource<
+	Entry,
+	TRoot extends Iterable<Entry> = Entry[] | Set<Entry>,
+> = DirectQuerySource<Entry> & {
 	readonly rootRef: TRoot
 }
-/**
- * Root brand alias for the in-memory sync pipeline, letting CUD later
- * discriminate r-o (`RoMemSource`) vs r-w (`RwMemSource`) roots without
- * touching the pipeline today. Both are `DirectQuerySource` at runtime.
- */
-export type MemSyncQuerySource<Entry, TRoot extends Iterable<Entry> = Iterable<Entry>> =
-	DirectQuerySource<Entry> & { readonly rootRef: TRoot }
-export class ArrayQueryProvider implements QueryProvider {
-	private static readonly shared: ArrayQueryProvider = new ArrayQueryProvider()
-	/** The process-wide in-memory provider (stateless — all queries are per-root pipelines). */
-	static instance(): ArrayQueryProvider {
-		return ArrayQueryProvider.shared
-	}
-	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
-		return MemQuerySource.from<Entry>(source)
-	}
-	range(start: number, count: number): QuerySource<number> {
-		return range(start, count)
-	}
-	repeat<T>(value: T, count: number): QuerySource<T> {
-		return repeat(value, count)
-	}
-	empty<T>(): QuerySource<T> {
-		return empty<T>()
-	}
-}
+
 export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
-	return ArrayQueryProvider.instance().from(source)
+	return MemQuerySource.from(source)
 }
 function rangeIterable(start: number, count: number): Iterable<number> {
 	return {
@@ -1479,9 +1473,7 @@ const emptyIterable: Iterable<never> = {
 }
 export function range(start: number, count: number): QuerySource<number> {
 	if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
-		throw new Error(
-			`range(start, count) requires integers with count >= 0, got ${start}, ${count}`
-		)
+		throw new Error(`range(start, count) requires integers with count >= 0, got ${start}, ${count}`)
 	return MemQuerySource.from(rangeIterable(start, count))
 }
 export function repeat<T>(value: T, count: number): QuerySource<T> {
