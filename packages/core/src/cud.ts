@@ -62,12 +62,6 @@ export type WriteCommand<Target extends object, Source = any> =
 			readonly whenNotMatched: (source: Source) => Target
 	  }
 
-/** The source-driven merge arm of {@link WriteCommand}. At least one action is required. */
-export type MergeFromCommand<Target extends object, Source> = Extract<
-	WriteCommand<Target, Source>,
-	{ readonly kind: 'mergeFrom' }
->
-
 /**
  * Provider write executor. Engines build commands and expose their own public API;
  * this is the shared `execute` / `executeReturning` contract.

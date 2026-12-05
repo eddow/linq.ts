@@ -3,7 +3,9 @@
 SQL provider for `linq.ts`: the same `QuerySource` shape as in-memory, lowered to a
 single parameterized statement per terminal (identifiers → `??`, values → `?` — never
 interpolated). Includes deferred inspection (`toSQL()` / `toQueryPlan()`), cursor
-streaming, and the `executedQueries` statement-budget tests.
+streaming, the `executedQueries` statement-budget tests, and a SQL-backed CUD
+executor (`KnexCrudProvider` + `KnexTransaction`, database-side `mergeFrom` on
+PostgreSQL 15+).
 
 ```ts
 import knex from 'knex'
@@ -26,13 +28,23 @@ q.toQueryPlan() // [ { sql, bindings } ] — single statement today
 
 // cursor streaming: never buffers the full set
 for await (const row of q) { /* … */ }
+
+// writes: table() roots carry the table handle; views stay read-only
+const users = provider.table<User>('users')
+await provider.execute(users, { kind: 'insert', rows: [{ name: 'Ada', age: 36 }] })
+await provider.execute(users, { kind: 'update', match: { name: 'Ada' }, patch: { age: 37 } })
+await provider.executeReturning(users, { kind: 'delete', match: (u) => u.age < 18 })
+
+const trx = await provider.beginTransaction()
+await trx.execute(users, { kind: 'insert', rows: [{ name: 'Bo', age: 41 }] })
+await trx.commit() // or await trx.rollback()
 ```
 
 ## What lives where
 
 | File | What it does |
 |---|---|
-| `src/index.ts` | `KnexQueryProvider` (`from(tableName)` roots, DB-side `range` / `repeat` / `empty` via recursive CTE), `KnexQuerySource` (full `QuerySource` over one `Knex.QueryBuilder`), `KnexClientRowsQuerySource` (post-client-side-set-op rows). |
+| `src/index.ts` | `KnexQueryProvider` (`from(tableName)` roots, DB-side `range` / `repeat` / `empty` via recursive CTE), `KnexQuerySource` (full `QuerySource` over one `Knex.QueryBuilder`), `KnexClientRowsQuerySource` (post-client-side-set-op rows). CUD: `KnexCrudProvider` (`table(name)` writable roots + `TransactionalCUD`), `KnexCrudSource` (table handle; derived views are plain reads), `KnexTransaction` (parent owner, transaction connection, commit/rollback). |
 | `src/engine.ts` | `DbValue` IR → parameterized SQL: `toKnexExpr` (total translation), `toKnexWhere` / `toKnexSelect` / `toKnexOrderChain` / `toKnexJoin` / `toKnexGroupBy` / `toKnexGroupJoin` / `toKnexSetOp`, `postProcessKnexQuery` (boolean-marker + `_values` decoding), `KnexQueryState`. |
 
 Boolean columns travel as `CASE WHEN <cond> THEN <true-marker> ELSE <false-marker> END`
@@ -63,6 +75,24 @@ Boolean columns travel as `CASE WHEN <cond> THEN <true-marker> ELSE <false-marke
   in-memory rows, chained ops after a client-side set op, non-plain-column
   `unionBy`/`intersectBy`/`exceptBy`/`distinctBy` keys. `cast()` runs client-side after
   materialization.
+* **CUD result modes** — `execute` returns affected counts; `executeReturning`
+  returns post-images for `insert`/`update`/`upsert` and pre-images for `delete`
+  (sqlite delete pre-reads in the same transaction, since sqlite
+  `delete().returning()` resolves to a count). Requests that need `RETURNING` on a
+  dialect without it reject *before* mutation. Function patches evaluate against
+  current-row snapshots inside a transaction and require rows identifiable by a
+  unique `id` column; `expected: 'one'` is checked by a pre-write count in the
+  same scope. Upsert uses the explicit `insert` row on a miss.
+* **SQL-native merge (`mergeFrom`)** — PostgreSQL 15+ only (other dialects reject
+  before writing). The source must be a compatible Knex query from the same
+  provider (including grouped aggregate sources — the subquery stays in the
+  database, never materialized to JS). Match must be `target.<col> ===
+  source.<col>` conjuncts; both actions compile to parameterized SQL
+  (`MERGE INTO … WHEN MATCHED THEN UPDATE … WHEN NOT MATCHED THEN INSERT …`).
+  Unique match keys are enforced by SQL-side preflights in the transaction
+  (duplicates either way reject with the target untouched). `executeReturning`
+  needs PostgreSQL 17+ (`MERGE … RETURNING`); live integration tests run when
+  `PG_CONNECTION_STRING` is set (`tests/cud-merge-pg.test.ts`, `pg` devDependency).
 
 ## Diagnostics
 

@@ -394,6 +394,162 @@ export function parseScalarLambda<Entry, Output>(selector: (entry: Entry) => Out
 }
 
 /**
+ * Compile a two-parameter boolean predicate to its IR: `parseBinaryPredicate((t, s) => t.id === s.id)`.
+ *
+ * The first param maps to `__outer.*`, the second to `__inner.*` (same scoping as
+ * `parseJoinResult`), so merge match expressions compile with table aliases.
+ *
+ * @param predicate - `(target, source) => boolean` lambda
+ * @returns `DbValue` IR for the predicate
+ * @throws when params are not exactly two identifiers, or the body has no return value
+ */
+export function parseBinaryPredicate<Target, Source>(
+	predicate: (target: Target, source: Source) => boolean
+): DbValue {
+	const source = predicate.toString()
+	const ast = parse(source, { ecmaVersion: 2020 })
+	let functionNode = ast.body[0] as any
+	while (functionNode.type === 'ExpressionStatement') functionNode = functionNode.expression
+	if (
+		functionNode.type !== 'FunctionDeclaration' &&
+		functionNode.type !== 'ArrowFunctionExpression'
+	) {
+		throw new Error('Expected a function or arrow function')
+	}
+	const params = functionNode.params
+	if (params.length !== 2 || params[0].type !== 'Identifier' || params[1].type !== 'Identifier') {
+		throw new Error('Expected exactly two parameters: target and source')
+	}
+	const varMap: Record<string, DbValue> = {
+		[params[0].name]: new DbVariable('__outer', {}),
+		[params[1].name]: new DbVariable('__inner', {}),
+	}
+	const body = functionNode.body
+	const expr =
+		body.type === 'BlockStatement'
+			? (() => {
+					const ret = body.body.find((s: any) => s.type === 'ReturnStatement')
+					if (!ret?.argument) {
+						throw new Error('Expected a return statement in the function body')
+					}
+					return ret.argument
+				})()
+			: body
+	return toDbValue(parseExpression(expr, varMap), {})
+}
+
+/**
+ * Compile a two-parameter object projection to its IR: `parseBinaryObject((t, s) => ({ gifts: s.total }))`.
+ *
+ * Scoping matches `parseBinaryPredicate`: first param → `__outer.*`, second → `__inner.*`.
+ *
+ * @param selector - `(target, source) => object` lambda
+ * @returns `DbObject` IR with scope-qualified columns
+ * @throws when params are not exactly two identifiers, or the body is not an object literal
+ */
+export function parseBinaryObject<Target, Source, Result>(
+	selector: (target: Target, source: Source) => Result
+): DbObject<Result> {
+	const source = selector.toString()
+	const ast = parse(source, { ecmaVersion: 2020 })
+	let functionNode = ast.body[0] as any
+	while (functionNode.type === 'ExpressionStatement') functionNode = functionNode.expression
+	if (
+		functionNode.type !== 'FunctionDeclaration' &&
+		functionNode.type !== 'ArrowFunctionExpression'
+	) {
+		throw new Error('Expected a function or arrow function')
+	}
+	const params = functionNode.params
+	if (params.length !== 2 || params[0].type !== 'Identifier' || params[1].type !== 'Identifier') {
+		throw new Error('Expected exactly two parameters: target and source')
+	}
+	const varMap: Record<string, DbValue> = {
+		[params[0].name]: new DbVariable('__outer', {}),
+		[params[1].name]: new DbVariable('__inner', {}),
+	}
+	const body = functionNode.body
+	const expr =
+		body.type === 'BlockStatement'
+			? (() => {
+					const ret = body.body.find((s: any) => s.type === 'ReturnStatement')
+					if (!ret?.argument) {
+						throw new Error('Expected a return statement in the function body')
+					}
+					return ret.argument
+				})()
+			: body
+	if (expr.type !== 'ObjectExpression') {
+		throw new Error('Expected an object literal in the function body')
+	}
+	const properties: Record<string, DbValue> = {}
+	for (const prop of expr.properties) {
+		if (prop.type === 'Property') {
+			const key =
+				prop.key.type === 'Identifier' ? prop.key.name : String((prop.key as Literal).value)
+			properties[key] = toDbValue(parseExpression(prop.value as Expression, varMap), {})
+		}
+	}
+	return new DbObject<Result>(properties as AnalyzedObject<Result>)
+}
+
+/**
+ * Compile a single-parameter source object projection to its IR:
+ * `parseSourceObject((s) => ({ id: s.id, gifts: s.total }))`.
+ *
+ * The param maps to the `__inner.*` scope (same convention as `parseJoinResult`),
+ * so merge `whenNotMatched` value expressions compile against the source row.
+ *
+ * @param selector - `(source) => object` lambda
+ * @returns `DbObject` IR with source-scoped columns
+ * @throws when the param is not a single identifier, or the body is not an object literal
+ */
+export function parseSourceObject<Source, Result>(
+	selector: (source: Source) => Result
+): DbObject<Result> {
+	const source = selector.toString()
+	const ast = parse(source, { ecmaVersion: 2020 })
+	let functionNode = ast.body[0] as any
+	while (functionNode.type === 'ExpressionStatement') functionNode = functionNode.expression
+	if (
+		functionNode.type !== 'FunctionDeclaration' &&
+		functionNode.type !== 'ArrowFunctionExpression'
+	) {
+		throw new Error('Expected a function or arrow function')
+	}
+	const params = functionNode.params
+	if (params.length !== 1 || params[0].type !== 'Identifier') {
+		throw new Error('Expected exactly one parameter: source')
+	}
+	const varMap: Record<string, DbValue> = {
+		[params[0].name]: new DbVariable('__inner', {}),
+	}
+	const body = functionNode.body
+	const expr =
+		body.type === 'BlockStatement'
+			? (() => {
+					const ret = body.body.find((s: any) => s.type === 'ReturnStatement')
+					if (!ret?.argument) {
+						throw new Error('Expected a return statement in the function body')
+					}
+					return ret.argument
+				})()
+			: body
+	if (expr.type !== 'ObjectExpression') {
+		throw new Error('Expected an object literal in the function body')
+	}
+	const properties: Record<string, DbValue> = {}
+	for (const prop of expr.properties) {
+		if (prop.type === 'Property') {
+			const key =
+				prop.key.type === 'Identifier' ? prop.key.name : String((prop.key as Literal).value)
+			properties[key] = toDbValue(parseExpression(prop.value as Expression, varMap), {})
+		}
+	}
+	return new DbObject<Result>(properties as AnalyzedObject<Result>)
+}
+
+/**
  * Parse an `orderBy`/`selectIndexed`-style lambda taking one or two params:
  * `(entry) => …` or `(entry, index) => …`.
  *

@@ -1,11 +1,13 @@
 import {
+	ACud,
+	buildDictionary,
+	buildHashSet,
+	buildLookup,
+	type CUD,
 	DbObject,
 	DbOperator,
 	type DbValue,
 	DbVariable,
-	buildDictionary,
-	buildHashSet,
-	buildLookup,
 	DirectQuerySource,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
@@ -14,19 +16,28 @@ import {
 	type JoinKind,
 	type LxValue,
 	lastOrDefaultImpl,
+	type Match,
+	type Patch,
+	parseBinaryObject,
+	parseBinaryPredicate,
 	parseGroupJoinResult,
 	parseGroupResult,
 	parseJoinResult,
 	parseObject,
 	parsePredicate,
 	parseScalarLambda,
+	parseSourceObject,
 	parseValue,
 	type QueryProvider,
 	type QuerySource,
 	type SyncQuerySource,
 	singleOrDefaultImpl,
 	stableKey,
+	type Transaction,
+	type TransactionalCUD,
 	throwEmpty,
+	type WriteCommand,
+	type WriteTarget,
 } from '@linq.ts/core/provide'
 import type { Knex } from 'knex'
 import {
@@ -125,16 +136,24 @@ function isSyncSource(other: unknown): boolean {
  * ```
  */
 export class KnexQuerySource<Entry> implements QuerySource<Entry> {
-	private state: KnexQueryState<Entry>
+	protected state: KnexQueryState<Entry>
 	/** Provider provenance shared by this root and its derived views. */
 	readonly owner: object
-	private knex: Knex
+	protected knex: Knex
 	constructor(knex: Knex, tableName: string, state?: KnexQueryState<Entry>, owner?: object) {
 		this.knex = knex
 		this.state = state || initialKnexState<Entry>(knex, tableName)
 		this.owner = owner ?? {}
 	}
-	private cloneWith(
+	/** @internal Execution knex connection (base or transaction). */
+	get __knex(): Knex {
+		return this.knex
+	}
+	/** @internal Current query state for provider compilation. */
+	get __state(): KnexQueryState<Entry> {
+		return this.state
+	}
+	protected cloneWith(
 		mutate: (query: Knex.QueryBuilder) => Knex.QueryBuilder,
 		patch?: Partial<Omit<KnexQueryState<Entry>, 'query' | 'tableName'>>
 	): KnexQuerySource<Entry> {
@@ -1150,7 +1169,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
  * const q = provider.from<User>('users').union(extraRows).where((u) => u.age > 21)
  * await q.toArray()
  * ```
- * 
+ *
  * @todo Cast rows in a MemQuerySource and forward calls instead of throwing - check before if we shouldn't have a global option flag about this behavior
  */
 class KnexClientRowsQuerySource<T> implements QuerySource<T> {
@@ -1536,10 +1555,20 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
  * await provider.from<User>('users').where((u) => u.age > 21).toArray()
  * ```
  */
-export class KnexQueryProvider implements QueryProvider {
-	/** Stable provenance shared by every root and derived view from this provider. */
-	readonly owner: object = {}
-	constructor(private knex: Knex) {}
+export class KnexCrudProvider
+	extends ACud<string>
+	implements QueryProvider, TransactionalCUD<string>
+{
+	/**
+	 * Stable provenance shared by every root and derived view from this provider.
+	 * The provider itself is the owner token (transactions capture it).
+	 */
+	get owner(): this {
+		return this
+	}
+	constructor(protected knex: Knex) {
+		super()
+	}
 	from<Entry>(tableName: string): KnexQuerySource<Entry> {
 		return new KnexQuerySource<Entry>(this.knex, tableName, undefined, this.owner)
 	}
@@ -1631,5 +1660,854 @@ export class KnexQueryProvider implements QueryProvider {
 			this.owner
 		)
 		return src as unknown as QuerySource<T>
+	}
+	/** @internal Execution knex connection (base or transaction). */
+	get __knex(): Knex {
+		return this.knex
+	}
+	/** @internal Normalized dialect name for capability checks. */
+	get __dialect(): string {
+		return executionContext(this.knex).dialect
+	}
+	/**
+	 * Writable table root: query behavior inherited, writes mutate the table
+	 * through this provider. Derived views (`where`/`select`/…) keep the
+	 * provider owner but are plain `KnexQuerySource` reads.
+	 */
+	table<Entry extends object>(tableName: string): KnexCrudSource<Entry> {
+		return new KnexCrudSource<Entry>(this.knex, tableName, undefined, this)
+	}
+	/** Start a staged transaction sharing this provider's owner. */
+	beginTransaction(): Promise<KnexTransaction> {
+		return this.knex.transaction().then((trx: Knex.Transaction) => new KnexTransaction(this, trx))
+	}
+	protected async doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, string>,
+		command: WriteCommand<Target, Source>,
+		result: 'count'
+	): Promise<number>
+	protected async doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, string>,
+		command: WriteCommand<Target, Source>,
+		result: 'rows'
+	): Promise<readonly Target[]>
+	protected async doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, string>,
+		command: WriteCommand<Target, Source>,
+		result: 'count' | 'rows'
+	): Promise<number | readonly Target[]> {
+		const ctx = executionContext(this.knex)
+		return runKnexCommand(ctx, target, command, result)
+	}
+}
+
+/** Back-compat query entry point: same roots, no write handle of its own. */
+export class KnexQueryProvider extends KnexCrudProvider {}
+
+/**
+ * Writable Knex root: query behavior inherited, writes go through the owning
+ * `KnexCrudProvider`. Derived views use the inherited `cloneWith`, which builds
+ * plain `KnexQuerySource` reads — no `handle`, same `owner`.
+ */
+export class KnexCrudSource<Entry extends object>
+	extends KnexQuerySource<Entry>
+	implements WriteTarget<Entry, string>
+{
+	/** Table this root writes to. */
+	readonly handle: string
+	constructor(knex: Knex, tableName: string, state?: KnexQueryState<Entry>, owner?: CUD<string>) {
+		super(knex, tableName, state, owner ?? {})
+		this.handle = tableName
+	}
+}
+
+/** Execution-scoped knex connection plus normalized dialect name. */
+interface KnexExecutionContext {
+	knex: Knex
+	dialect: string
+}
+
+function executionContext(knex: Knex): KnexExecutionContext {
+	const raw =
+		(knex.client as unknown as { dialect?: string; config?: { client?: string } })?.dialect ??
+		(knex.client as unknown as { config?: { client?: string } })?.config?.client ??
+		''
+	return { knex, dialect: String(raw).toLowerCase() }
+}
+
+/** dialects where knex `.returning()` yields full row snapshots */
+function supportsReturning(dialect: string): boolean {
+	return (
+		dialect === 'pg' ||
+		dialect === 'postgresql' ||
+		dialect === 'pglite' ||
+		dialect === 'cockroachdb' ||
+		dialect === 'sqlite3' ||
+		dialect === 'better-sqlite3'
+	)
+}
+
+/** pg-family dialects (share MERGE + RETURNING syntax) */
+function isPostgresDialect(dialect: string): boolean {
+	return (
+		dialect === 'pg' ||
+		dialect === 'postgres' ||
+		dialect === 'postgresql' ||
+		dialect === 'pglite' ||
+		dialect === 'cockroachdb'
+	)
+}
+
+/** sqlite-family dialects */
+function isSqliteDialect(dialect: string): boolean {
+	return dialect === 'sqlite3' || dialect === 'better-sqlite3'
+}
+
+/** clone a decoded row so stored and returned snapshots never alias */
+function cloneKnexRow<Entry extends object>(row: Entry): Entry {
+	const sc = (globalThis as { structuredClone?: <T>(value: T) => T }).structuredClone
+	if (typeof sc === 'function') return sc(row)
+	return JSON.parse(JSON.stringify(row)) as Entry
+}
+
+/** Apply a knex write query to `partial` matches: `undefined` skipped, `null` → `whereNull`. */
+function applyPartialMatch(
+	qb: Knex.QueryBuilder,
+	partial: Record<string, unknown>
+): Knex.QueryBuilder {
+	for (const [key, value] of Object.entries(partial)) {
+		if (value === undefined) continue
+		if (value === null) qb = qb.whereNull(key)
+		else qb = qb.where(key, value as never)
+	}
+	return qb
+}
+
+/** Apply a match (partial object or predicate) to a write query builder. */
+function applyMatch<Target extends object>(
+	qb: Knex.QueryBuilder,
+	match: Match<Target>
+): Knex.QueryBuilder {
+	if (typeof match === 'function') {
+		const expr = toKnexExpr(parsePredicate(match as (entry: Target) => boolean), true)
+		return qb.whereRaw(expr.text, expr.bindings as string[])
+	}
+	return applyPartialMatch(qb, match as Record<string, unknown>)
+}
+
+/** Drop `undefined` patch fields so they never overwrite existing values. */
+function definedKnexPatch<Target extends object>(patch: Partial<Target>): Partial<Target> {
+	const out: Record<string, unknown> = {}
+	for (const [key, value] of Object.entries(patch)) {
+		if (value !== undefined) out[key] = value
+	}
+	return out as Partial<Target>
+}
+
+/** Resolve a patch: objects drop `undefined`; functions evaluate against a cloned current row. */
+function resolveKnexPatch<Target extends object>(
+	patch: Patch<Target>,
+	current: Target
+): Partial<Target> {
+	if (typeof patch === 'function') {
+		const computed = (patch as (row: Target) => Partial<Target>)(cloneKnexRow(current))
+		return definedKnexPatch(computed)
+	}
+	return definedKnexPatch(patch)
+}
+
+/** Count rows a match selects, in the given execution scope. */
+async function countKnexMatches<Target extends object>(
+	ctx: KnexExecutionContext,
+	table: string,
+	match: Match<Target>
+): Promise<number> {
+	const row = (await applyMatch(ctx.knex(table), match).count('* as count').first()) as unknown as
+		| { count?: number | string }
+		| undefined
+	return Number(row?.count ?? 0)
+}
+
+function assertSingleKnex(expected: 'one' | undefined, count: number, op: string): void {
+	if (expected !== 'one') return
+	if (count === 0) throw new Error(`Expected exactly one row for ${op}, but no rows matched.`)
+	if (count > 1) throw new Error(`Expected exactly one row for ${op}, but ${count} rows matched.`)
+}
+
+/** Locate rows for per-row function patches: needs unique `id` values. */
+async function locateRowsForKnexPatch<Target extends object>(
+	ctx: KnexExecutionContext,
+	table: string,
+	match: Match<Target>
+): Promise<Target[]> {
+	const rows = (await postProcessKnexQuery<Target>(
+		applyMatch(ctx.knex(table), match).select('*') as unknown as Promise<Target[]>
+	)) as Target[]
+	if (rows.length === 0) return rows
+	const keyOf = (row: Target): string | null => {
+		const id = (row as Record<string, unknown>).id
+		if (id === null || id === undefined) return null
+		if (typeof id !== 'number' && typeof id !== 'string') return null
+		return `${typeof id}:${String(id)}`
+	}
+	const keys = rows.map(keyOf)
+	if (keys.some((k) => k === null)) {
+		throw new Error(
+			'Function patch requires rows identifiable by a unique `id` column; refusing to change the target.'
+		)
+	}
+	if (new Set(keys).size !== keys.length) {
+		throw new Error(
+			'Function patch matched rows that cannot be updated unambiguously; refusing to change the target.'
+		)
+	}
+	return rows
+}
+
+/**
+ * Shared write runner for the provider and its transactions. `expected: 'one'` is
+ * checked by counting matches before mutation in the same execution scope. Function
+ * patches run inside an explicit transaction (unless already on one) so snapshot and
+ * writes are atomic; without a unique `id` row locator they reject before writing.
+ */
+async function runKnexCommand<Target extends object, Source>(
+	ctx: KnexExecutionContext,
+	target: WriteTarget<Target, string>,
+	command: WriteCommand<Target, Source>,
+	result: 'count' | 'rows',
+	inTransaction = false
+): Promise<number | readonly Target[]> {
+	const table = target.handle
+	if (typeof table !== 'string' || table.length === 0) {
+		throw new Error('Knex write target must carry a table name handle.')
+	}
+	switch (command.kind) {
+		case 'insert':
+			return runKnexInsert(ctx, table, command.rows, result)
+		case 'update':
+			return runKnexUpdate(ctx, table, command, result, inTransaction)
+		case 'delete':
+			return runKnexDeleteFull(ctx, table, command, result, inTransaction)
+		case 'upsert':
+			return runKnexUpsert(ctx, table, command, result, inTransaction)
+		case 'mergeFrom':
+			return runKnexMergeFrom(ctx, target, command, result, inTransaction)
+	}
+}
+
+async function runKnexInsert<Target extends object>(
+	ctx: KnexExecutionContext,
+	table: string,
+	rows: readonly Target[],
+	result: 'count' | 'rows'
+): Promise<number | readonly Target[]> {
+	if (rows.length === 0) return result === 'count' ? 0 : []
+	if (!supportsReturning(ctx.dialect) && result === 'rows') {
+		throw new Error(
+			`executeReturning insert is not supported on dialect '${ctx.dialect}': returning is unavailable before mutation.`
+		)
+	}
+	const stored = rows.map(cloneKnexRow)
+	const inserted = (await ctx
+		.knex(table)
+		.insert(stored as never)
+		.returning('*')) as unknown as Target[] | number[] | number
+	if (result === 'count') {
+		if (Array.isArray(inserted)) return inserted.length
+		if (typeof inserted === 'number') return inserted
+		return stored.length
+	}
+	if (Array.isArray(inserted) && inserted.length > 0 && typeof inserted[0] === 'object') {
+		return (await postProcessKnexQuery<Target>(
+			Promise.resolve(inserted as Target[])
+		)) as readonly Target[]
+	}
+	if (Array.isArray(inserted) && inserted.length === stored.length) {
+		return stored.map(cloneKnexRow)
+	}
+	throw new Error(
+		`executeReturning insert is not supported on dialect '${ctx.dialect}': could not produce affected row snapshots.`
+	)
+}
+
+async function runKnexUpdate<Target extends object>(
+	ctx: KnexExecutionContext,
+	table: string,
+	command: Extract<WriteCommand<Target, any>, { kind: 'update' }>,
+	result: 'count' | 'rows',
+	inTransaction: boolean
+): Promise<number | readonly Target[]> {
+	if (!supportsReturning(ctx.dialect) && result === 'rows') {
+		throw new Error(
+			`executeReturning update is not supported on dialect '${ctx.dialect}': returning is unavailable before mutation.`
+		)
+	}
+	if (typeof command.patch === 'function') {
+		return runKnexFunctionUpdate(ctx, table, command, result, inTransaction)
+	}
+	const run = async (exec: KnexExecutionContext): Promise<number | readonly Target[]> => {
+		const matched = await countKnexMatches(exec, table, command.match)
+		assertSingleKnex(command.expected, matched, 'update')
+		if (matched === 0 && result === 'count') return 0
+		const patch = definedKnexPatch(command.patch as Partial<Target>)
+		if (Object.keys(patch).length === 0) {
+			if (result === 'count') return matched
+			return (await postProcessKnexQuery<Target>(
+				applyMatch(exec.knex(table), command.match).select('*') as unknown as Promise<Target[]>
+			)) as readonly Target[]
+		}
+		if (result === 'rows') {
+			const returning = (await applyMatch(exec.knex(table), command.match)
+				.update(patch as never)
+				.returning('*')) as unknown as Target[]
+			return (await postProcessKnexQuery<Target>(Promise.resolve(returning))) as readonly Target[]
+		}
+		await applyMatch(exec.knex(table), command.match).update(patch as never)
+		return matched
+	}
+	if (inTransaction) return run(ctx)
+	return ctx.knex.transaction(async (trx) =>
+		run({ knex: trx as unknown as Knex, dialect: ctx.dialect })
+	)
+}
+
+async function runKnexFunctionUpdate<Target extends object>(
+	ctx: KnexExecutionContext,
+	table: string,
+	command: Extract<WriteCommand<Target, any>, { kind: 'update' }>,
+	result: 'count' | 'rows',
+	inTransaction: boolean
+): Promise<number | readonly Target[]> {
+	const run = async (exec: KnexExecutionContext): Promise<number | readonly Target[]> => {
+		const current = await locateRowsForKnexPatch(exec, table, command.match)
+		assertSingleKnex(command.expected, current.length, 'update')
+		const patches = current.map((row) => resolveKnexPatch(command.patch, row))
+		const out: Target[] = []
+		for (let i = 0; i < current.length; i++) {
+			const id = (current[i] as Record<string, unknown>).id as number | string
+			const patch = patches[i]
+			if (Object.keys(patch).length === 0) {
+				out.push(cloneKnexRow(current[i]))
+				continue
+			}
+			if (result === 'rows') {
+				const next = (await exec
+					.knex(table)
+					.where('id', id)
+					.update(patch as never)
+					.returning('*')) as unknown as Target[]
+				const decoded = (await postProcessKnexQuery<Target>(Promise.resolve(next))) as Target[]
+				if (decoded.length === 0) {
+					throw new Error(
+						'Function patch target row disappeared during the write; refusing to leave a partial update.'
+					)
+				}
+				out.push(cloneKnexRow(decoded[0]))
+			} else {
+				await exec
+					.knex(table)
+					.where('id', id)
+					.update(patch as never)
+				out.push(cloneKnexRow({ ...current[i], ...patch }))
+			}
+		}
+		return result === 'count' ? out.length : out
+	}
+	if (inTransaction) return run(ctx)
+	return ctx.knex.transaction(async (trx) =>
+		run({ knex: trx as unknown as Knex, dialect: ctx.dialect })
+	)
+}
+
+async function runKnexDeleteFull<Target extends object>(
+	ctx: KnexExecutionContext,
+	table: string,
+	command: Extract<WriteCommand<Target, any>, { kind: 'delete' }>,
+	result: 'count' | 'rows',
+	inTransaction: boolean
+): Promise<number | readonly Target[]> {
+	if (result === 'rows') {
+		if (isSqliteDialect(ctx.dialect)) {
+			// sqlite `delete().returning('*')` resolves to the affected count, not rows —
+			// pre-read pre-images in the same transaction instead.
+			const run = async (exec: KnexExecutionContext): Promise<number | readonly Target[]> => {
+				const matched = await countKnexMatches(exec, table, command.match)
+				assertSingleKnex(command.expected, matched, 'delete')
+				const pre = (await postProcessKnexQuery<Target>(
+					applyMatch(exec.knex(table), command.match).select('*') as unknown as Promise<Target[]>
+				)) as Target[]
+				await applyMatch(exec.knex(table), command.match).delete()
+				return pre.map(cloneKnexRow)
+			}
+			if (inTransaction) return run(ctx)
+			return ctx.knex.transaction(async (trx) =>
+				run({ knex: trx as unknown as Knex, dialect: ctx.dialect })
+			)
+		}
+		if (!supportsReturning(ctx.dialect)) {
+			throw new Error(
+				`executeReturning delete is not supported on dialect '${ctx.dialect}': returning is unavailable before mutation.`
+			)
+		}
+	}
+	const run = async (exec: KnexExecutionContext): Promise<number | readonly Target[]> => {
+		const matched = await countKnexMatches(exec, table, command.match)
+		assertSingleKnex(command.expected, matched, 'delete')
+		if (result === 'rows') {
+			const removed = (await applyMatch(exec.knex(table), command.match)
+				.delete()
+				.returning('*')) as unknown as Target[]
+			return (await postProcessKnexQuery<Target>(Promise.resolve(removed))) as readonly Target[]
+		}
+		await applyMatch(exec.knex(table), command.match).delete()
+		return matched
+	}
+	if (inTransaction) return run(ctx)
+	return ctx.knex.transaction(async (trx) =>
+		run({ knex: trx as unknown as Knex, dialect: ctx.dialect })
+	)
+}
+
+async function runKnexUpsert<Target extends object>(
+	ctx: KnexExecutionContext,
+	table: string,
+	command: Extract<WriteCommand<Target, any>, { kind: 'upsert' }>,
+	result: 'count' | 'rows',
+	inTransaction: boolean
+): Promise<number | readonly Target[]> {
+	const run = async (exec: KnexExecutionContext): Promise<number | readonly Target[]> => {
+		const matched = await countKnexMatches(exec, table, command.match)
+		if (matched > 0) {
+			if (typeof command.patch === 'function') {
+				return runKnexFunctionUpdate(
+					exec,
+					table,
+					{ kind: 'update', match: command.match, patch: command.patch },
+					result,
+					true
+				)
+			}
+			if (result === 'rows' && !supportsReturning(ctx.dialect)) {
+				throw new Error(
+					`executeReturning upsert is not supported on dialect '${ctx.dialect}': returning is unavailable before mutation.`
+				)
+			}
+			const patch = definedKnexPatch(command.patch as Partial<Target>)
+			if (Object.keys(patch).length === 0) {
+				if (result === 'count') return matched
+				return (await postProcessKnexQuery<Target>(
+					applyMatch(exec.knex(table), command.match).select('*') as unknown as Promise<Target[]>
+				)) as readonly Target[]
+			}
+			if (result === 'rows') {
+				const rows = (await applyMatch(exec.knex(table), command.match)
+					.update(patch as never)
+					.returning('*')) as unknown as Target[]
+				return (await postProcessKnexQuery<Target>(Promise.resolve(rows))) as readonly Target[]
+			}
+			await applyMatch(exec.knex(table), command.match).update(patch as never)
+			return matched
+		}
+		return runKnexInsert(exec, table, [cloneKnexRow(command.insert)], result)
+	}
+	if (inTransaction) return run(ctx)
+	return ctx.knex.transaction(async (trx) =>
+		run({ knex: trx as unknown as Knex, dialect: ctx.dialect })
+	)
+}
+
+async function runKnexMergeFrom<Target extends object, Source>(
+	ctx: KnexExecutionContext,
+	target: WriteTarget<Target, string>,
+	command: Extract<WriteCommand<Target, Source>, { kind: 'mergeFrom' }>,
+	result: 'count' | 'rows',
+	inTransaction: boolean
+): Promise<number | readonly Target[]> {
+	if (!isPostgresDialect(ctx.dialect)) {
+		throw new Error(
+			`mergeFrom is not supported on dialect '${ctx.dialect}': PostgreSQL 15+ is required for database-side SQL merge.`
+		)
+	}
+	if (command.whenMatched == null && command.whenNotMatched == null) {
+		throw new Error('mergeFrom requires whenMatched and/or whenNotMatched.')
+	}
+	// Compile before opening a transaction: unsupported owners/expressions reject
+	// without touching the database or acquiring a connection.
+	const plan = compileMergePlan(target, command)
+	const run = async (exec: Knex): Promise<number | readonly Target[]> => {
+		const versionRow = (await exec.raw('SHOW server_version_num')) as unknown as {
+			rows?: { server_version_num?: string }[]
+		}
+		const versionNum = Number(versionRow?.rows?.[0]?.server_version_num ?? 0)
+		if (!Number.isFinite(versionNum) || versionNum < 150000) {
+			throw new Error(
+				`mergeFrom requires PostgreSQL 15 or later (found ${versionRow?.rows?.[0]?.server_version_num ?? 'unknown'}); refusing to change the target.`
+			)
+		}
+		if (result === 'rows' && versionNum < 170000) {
+			throw new Error(
+				'mergeFrom executeReturning requires PostgreSQL 17+ MERGE ... RETURNING; refusing to change the target.'
+			)
+		}
+		const lockRows = (await exec(plan.table).select('*').forUpdate()) as unknown as Target[]
+		assertMergeKeysPresent(lockRows[0], plan.keys, 'target')
+		assertMergeUnique(lockRows, plan.keys, 'target')
+		const srcRows = (await exec.raw(
+			`select * from (${plan.sourceSql}) as __s`,
+			plan.sourceBindings as never[]
+		)) as unknown as { rows?: Record<string, unknown>[] }
+		const sourceRows = srcRows?.rows ?? []
+		assertMergeKeysPresent(sourceRows[0], plan.keys, 'source')
+		assertMergeUnique(sourceRows, plan.keys, 'source')
+		assertMergeCrossUnique(lockRows, sourceRows, plan.keys)
+		if (result === 'rows') {
+			const out = (await exec.raw(
+				`${plan.head} returning __t.*`,
+				plan.bindings as never[]
+			)) as unknown as {
+				rows?: Target[]
+			}
+			return ((out?.rows ?? []) as Target[]).map(cloneKnexRow)
+		}
+		const out = (await exec.raw(plan.head, plan.bindings as never[])) as unknown as {
+			rows?: Target[]
+			rowCount?: number
+		}
+		if (typeof out?.rowCount === 'number') return out.rowCount
+		return out?.rows?.length ?? 0
+	}
+	if (inTransaction) return run(ctx.knex)
+	return ctx.knex.transaction(async (trx) => run(trx as unknown as Knex))
+}
+
+interface MergeKey {
+	targetColumn: string
+	sourceColumn: string
+}
+
+interface CompiledMerge {
+	table: string
+	keys: MergeKey[]
+	sourceSql: string
+	sourceBindings: unknown[]
+	head: string
+	bindings: unknown[]
+}
+
+/** Extract `target.<col> === source.<col>` conjuncts from a merge match IR. */
+function extractMergeKeys(match: DbValue): MergeKey[] | null {
+	const conjuncts: DbValue[] =
+		match instanceof DbOperator && match.operator === '&&'
+			? [...(match.operands as DbValue[])]
+			: [match]
+	const keys: MergeKey[] = []
+	for (const c of conjuncts) {
+		if (!(c instanceof DbOperator) || c.operator !== '=' || c.operands.length !== 2) return null
+		const [left, right] = c.operands as DbValue[]
+		const lName = left instanceof DbVariable ? left.name : null
+		const rName = right instanceof DbVariable ? right.name : null
+		if (lName === null || rName === null) return null
+		const lTarget = lName.startsWith('__outer.')
+		const lSource = lName.startsWith('__inner.')
+		const rTarget = rName.startsWith('__outer.')
+		const rSource = rName.startsWith('__inner.')
+		if (lTarget && rSource) {
+			keys.push({
+				targetColumn: lName.slice('__outer.'.length),
+				sourceColumn: rName.slice('__inner.'.length),
+			})
+		} else if (lSource && rTarget) {
+			keys.push({
+				targetColumn: rName.slice('__outer.'.length),
+				sourceColumn: lName.slice('__inner.'.length),
+			})
+		} else {
+			return null
+		}
+	}
+	if (keys.some((k) => k.targetColumn.length === 0 || k.sourceColumn.length === 0)) return null
+	return keys.length > 0 ? keys : null
+}
+
+/** Rewrite `__outer.*` → `__t.*` and `__inner.*` → `__s.*` inside a compiled IR. */
+function scopeMergeAliases(node: DbValue | DbObject<unknown>): DbValue | DbObject<unknown> {
+	if (node instanceof DbVariable) {
+		if (node.name.startsWith('__outer.'))
+			return new DbVariable(`__t.${node.name.slice('__outer.'.length)}`, {})
+		if (node.name.startsWith('__inner.'))
+			return new DbVariable(`__s.${node.name.slice('__inner.'.length)}`, {})
+		return node
+	}
+	if (node instanceof DbObject) {
+		const properties: Record<string, DbValue | DbObject<unknown>> = {}
+		for (const [key, value] of Object.entries(node.properties)) {
+			properties[key] = scopeMergeAliases(value as DbValue | DbObject<unknown>) as DbValue
+		}
+		return new DbObject(properties as never)
+	}
+	if (node instanceof DbOperator) {
+		return new DbOperator(
+			node.operator,
+			...(node.operands.map((o) => {
+				if (o instanceof DbObject)
+					throw new Error('nested objects are not supported in merge expressions')
+				return scopeMergeAliases(o as DbValue)
+			}) as never[])
+		)
+	}
+	return node
+}
+/** Compile match + actions without touching the database. Throws before any write on unsupported shapes. */
+function compileMergePlan<Target extends object, Source>(
+	target: WriteTarget<Target, string>,
+	command: Extract<WriteCommand<Target, Source>, { kind: 'mergeFrom' }>
+): CompiledMerge {
+	const table = target.handle
+	const source = command.source as unknown as KnexQuerySource<Source> | null
+	if (
+		source == null ||
+		typeof (source as KnexQuerySource<Source>).toSQL !== 'function' ||
+		!((source as unknown) instanceof KnexQuerySource)
+	) {
+		throw new Error(
+			'mergeFrom source must be a compatible Knex query source from the same provider; refusing to change the target.'
+		)
+	}
+	const owner = (source as KnexQuerySource<Source>).owner as object | undefined
+	if (owner !== undefined && owner !== (target.owner as object)) {
+		throw new Error(
+			'mergeFrom source belongs to an incompatible provider; refusing to change the target.'
+		)
+	}
+	let matchIr: DbValue
+	try {
+		matchIr = parseBinaryPredicate(command.match)
+	} catch (e) {
+		throw new Error(`mergeFrom match expression cannot be compiled to SQL: ${(e as Error).message}`)
+	}
+	const keys = extractMergeKeys(matchIr)
+	if (keys === null) {
+		throw new Error(
+			'mergeFrom match must be one or more `target.<col> === source.<col>` equality conjuncts; refusing to change the target.'
+		)
+	}
+	const scope = { outerAlias: '__t', innerAlias: '__s' }
+	let matchSql: { text: string; bindings: unknown[] }
+	try {
+		matchSql = toKnexExpr(scopeMergeAliases(matchIr) as DbValue, true, scope)
+	} catch (e) {
+		throw new Error(`mergeFrom match expression cannot be compiled to SQL: ${(e as Error).message}`)
+	}
+	const setClauses: { text: string; bindings: unknown[] }[] = []
+	if (command.whenMatched != null) {
+		let patchIr: DbObject<Partial<Target>>
+		try {
+			patchIr = parseBinaryObject(command.whenMatched as (t: Target, s: Source) => Partial<Target>)
+		} catch (e) {
+			throw new Error(
+				`mergeFrom whenMatched expression cannot be compiled to SQL: ${(e as Error).message}`
+			)
+		}
+		try {
+			for (const [alias, value] of Object.entries(patchIr.properties)) {
+				const compiled = toKnexExpr(scopeMergeAliases(value as DbValue) as DbValue, false, scope)
+				setClauses.push({ text: `?? = ${compiled.text}`, bindings: [alias, ...compiled.bindings] })
+			}
+		} catch (e) {
+			throw new Error(
+				`mergeFrom whenMatched expression cannot be compiled to SQL: ${(e as Error).message}`
+			)
+		}
+		if (setClauses.length === 0) {
+			throw new Error(
+				'mergeFrom whenMatched produced no column assignments; refusing to change the target.'
+			)
+		}
+	}
+	let insertClause: { text: string; bindings: unknown[] } | null = null
+	if (command.whenNotMatched != null) {
+		let insertIr: DbObject<Target>
+		try {
+			insertIr = parseSourceObject(command.whenNotMatched as (source: Source) => Target)
+		} catch (e) {
+			throw new Error(
+				`mergeFrom whenNotMatched expression cannot be compiled to SQL: ${(e as Error).message}`
+			)
+		}
+		const columns = Object.keys(insertIr.properties)
+		if (columns.length === 0) {
+			throw new Error(
+				'mergeFrom whenNotMatched must return a full row object; refusing to change the target.'
+			)
+		}
+		try {
+			const props = insertIr.properties as Record<string, DbValue>
+			const values = columns.map((column) => {
+				const compiled = toKnexExpr(scopeMergeAliases(props[column]) as DbValue, false, scope)
+				return compiled
+			})
+			insertClause = {
+				text: `when not matched then insert (${columns.map(() => '??').join(', ')}) values (${values.map((v) => v.text).join(', ')})`,
+				bindings: [...columns, ...values.flatMap((v) => v.bindings)],
+			}
+		} catch (e) {
+			throw new Error(
+				`mergeFrom whenNotMatched expression cannot be compiled to SQL: ${(e as Error).message}`
+			)
+		}
+	}
+	const srcBuilt = (source as KnexQuerySource<Source>).toSQL()
+	const parts: string[] = [
+		`merge into ?? as __t using (${srcBuilt.sql}) as __s on ${matchSql.text}`,
+	]
+	const bindings: unknown[] = [table, ...(srcBuilt.bindings as unknown[]), ...matchSql.bindings]
+	if (setClauses.length > 0) {
+		parts.push(`when matched then update set ${setClauses.map((c) => c.text).join(', ')}`)
+		for (const c of setClauses) bindings.push(...c.bindings)
+	}
+	if (insertClause !== null) {
+		parts.push(insertClause.text)
+		bindings.push(...insertClause.bindings)
+	}
+	return {
+		table,
+		keys,
+		sourceSql: srcBuilt.sql,
+		sourceBindings: [...(srcBuilt.bindings as unknown[])],
+		head: parts.join(' '),
+		bindings,
+	}
+}
+
+function mergeRowKey(
+	row: Record<string, unknown> | undefined,
+	keys: MergeKey[],
+	side: 'target' | 'source'
+): string {
+	const obj = (row ?? {}) as Record<string, unknown>
+	return keys
+		.map((k) => JSON.stringify(obj[side === 'target' ? k.targetColumn : k.sourceColumn] ?? null))
+		.join('|')
+}
+
+function assertMergeKeysPresent(row: unknown, keys: MergeKey[], side: 'target' | 'source'): void {
+	if (row == null || typeof row !== 'object') return
+	const obj = row as Record<string, unknown>
+	for (const k of keys) {
+		const column = side === 'target' ? k.targetColumn : k.sourceColumn
+		if (obj[column] === undefined) {
+			throw new Error(
+				`mergeFrom match columns must exist on the ${side}; refusing to change the target.`
+			)
+		}
+	}
+}
+
+function assertMergeUnique(rows: unknown[], keys: MergeKey[], side: 'target' | 'source'): void {
+	const seen = new Set<string>()
+	for (const row of rows) {
+		const key = mergeRowKey(row as Record<string, unknown>, keys, side)
+		if (seen.has(key)) {
+			throw new Error(
+				side === 'source'
+					? 'mergeFrom source rows contain duplicate match keys; refusing to change the target.'
+					: 'mergeFrom target rows contain duplicate match keys; refusing to change the target.'
+			)
+		}
+		seen.add(key)
+	}
+}
+
+function assertMergeCrossUnique<Target extends object>(
+	targetRows: Target[],
+	sourceRows: Record<string, unknown>[],
+	keys: MergeKey[]
+): void {
+	const targetCounts = new Map<string, number>()
+	for (const row of targetRows) {
+		const key = mergeRowKey(row as unknown as Record<string, unknown>, keys, 'target')
+		targetCounts.set(key, (targetCounts.get(key) ?? 0) + 1)
+	}
+	for (const row of sourceRows) {
+		const key = mergeRowKey(row, keys, 'source')
+		if ((targetCounts.get(key) ?? 0) > 1) {
+			throw new Error(
+				'mergeFrom source row matches multiple target rows; refusing to change the target.'
+			)
+		}
+	}
+	const sourceCounts = new Map<string, number>()
+	for (const row of sourceRows) {
+		const key = mergeRowKey(row, keys, 'source')
+		sourceCounts.set(key, (sourceCounts.get(key) ?? 0) + 1)
+	}
+	for (const row of targetRows) {
+		const key = mergeRowKey(row as unknown as Record<string, unknown>, keys, 'target')
+		if ((sourceCounts.get(key) ?? 0) > 1) {
+			throw new Error(
+				'mergeFrom target row matches multiple source rows; refusing to change the target.'
+			)
+		}
+	}
+}
+
+/**
+ * Transaction write executor: shares the parent provider's owner and runs every
+ * supported command on the transaction connection.
+ */
+export class KnexTransaction extends ACud<string> implements Transaction<string> {
+	private settled = false
+	constructor(
+		private readonly parent: KnexCrudProvider,
+		private readonly trx: Knex.Transaction
+	) {
+		super()
+	}
+	get owner(): CUD<string> {
+		return this.parent.owner
+	}
+	protected async doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, string>,
+		command: WriteCommand<Target, Source>,
+		result: 'count'
+	): Promise<number>
+	protected async doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, string>,
+		command: WriteCommand<Target, Source>,
+		result: 'rows'
+	): Promise<readonly Target[]>
+	protected async doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, string>,
+		command: WriteCommand<Target, Source>,
+		result: 'count' | 'rows'
+	): Promise<number | readonly Target[]> {
+		if (this.settled) {
+			return Promise.reject(new Error('Transaction has already been committed or rolled back.'))
+		}
+		const ctx: KnexExecutionContext = {
+			knex: this.trx as unknown as Knex,
+			dialect: this.parent.__dialect,
+		}
+		const table = target.handle
+		if (typeof table !== 'string' || table.length === 0) {
+			throw new Error('Knex write target must carry a table name handle.')
+		}
+		if (command.kind === 'update') {
+			return runKnexUpdate(ctx, table, command, result, true)
+		}
+		if (command.kind === 'delete') {
+			return runKnexDeleteFull(ctx, table, command, result, true)
+		}
+		return runKnexCommand(ctx, target, command, result, true)
+	}
+	async commit(): Promise<void> {
+		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
+		this.settled = true
+		await this.trx.commit()
+	}
+	async rollback(): Promise<void> {
+		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
+		this.settled = true
+		await this.trx.rollback()
 	}
 }
