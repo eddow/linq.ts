@@ -10,7 +10,7 @@
 ## 2. Array provider implementation
 
 - [ ] 2.1 Add `ArrayDatabase extends ADatabase` (store `Map<string, Entry[]>`, `from(name)`, `createTransaction()`).
-- [ ] 2.2 Add `ArrayTableSource extends ATableSource` (live-ref `handle`, query chains delegate to `ArrayQuerySource`/`ArraySubQuerySource`).
+- [ ] 2.2 Add `ArrayTableSource extends ATableSource` (live-ref `handle`, query chains delegate to `MemQuerySource`/`DirectQuerySource`).
 - [ ] 2.3 Implement `doInsert/doUpdate/doDelete/doUpsert` per spec (clone-on-insert, compute-then-apply, merge order, `returning` clones).
 - [ ] 2.4 Implement `ArrayEditSession extends AEditSession` (copy-on-first-touch, `commit` swap, `rollback` discard).
 - [ ] 2.5 Re-export through `index.ts` / `provide.ts`.

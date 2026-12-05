@@ -23,7 +23,7 @@
 ## 3. Static imports (lq-static-imports)
 
 - [x] 3.1 Replace dynamic `import()` in `packages/knex/src/index.ts`
-  (`stableKey`, `ArraySubQuerySource`) with static imports and verify build +
+  (`stableKey`, `DirectQuerySource`) with static imports and verify build +
   Knex suite pass with no cycle.
 - [x] 3.2 Replace test-only dynamic imports with static imports (allow-list only
   with cycle justification) and add a CI grep gate failing on `import(` in

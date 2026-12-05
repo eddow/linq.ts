@@ -2,6 +2,24 @@ import type { LxValue } from './lx-types'
 
 export type JoinKind = 'inner' | 'left'
 
+/**
+ * Non-string iterable accepted as an in-memory query root or set-op `other` side.
+ * Strings are `Iterable<string>` but ambiguous (chars vs a single row): `from()`
+ * rejects them at runtime — `split`/`spread` first. Any other `Iterable`
+ * (`Array`, `Set`, generator, `SyncQuerySource`) satisfies this.
+ */
+export type IterableRoot<Entry> = Iterable<Entry> & { charAt?: never; split?: never }
+
+/** Runtime guard for {@link IterableRoot}: rejects strings, accepts other iterables. */
+export function assertIterableRoot<Entry>(source: Iterable<Entry>, op: string): void {
+	if (typeof source === 'string' || source == null || typeof source[Symbol.iterator] !== 'function') {
+		throw new Error(
+			`${op}() accepts any non-string Iterable (Array, Set, generator): ` +
+				`strings are ambiguous — split/spread them into rows first.`
+		)
+	}
+}
+
 export class InvalidOperationException extends Error {
 	constructor(message: string) {
 		super(message)
@@ -74,23 +92,23 @@ interface QueryShape<Entry, Async extends boolean, Self> {
 	any(predicate?: (entry: Entry) => boolean): Await<Async, boolean>
 	all(predicate: (entry: Entry) => boolean): Await<Async, boolean>
 	contains(value: Entry): Await<Async, boolean>
-	sequenceEqual(other: Self | Entry[]): Await<Async, boolean>
-	concat(other: Self | Entry[]): Self
-	union(other: Self | Entry[]): Self
+	sequenceEqual(other: Self | IterableRoot<Entry>): Await<Async, boolean>
+	concat(other: Self | IterableRoot<Entry>): Self
+	union(other: Self | IterableRoot<Entry>): Self
 	unionBy<Key>(
-		other: Self | Entry[],
+		other: Self | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): Self
-	intersect(other: Self | Entry[]): Self
+	intersect(other: Self | IterableRoot<Entry>): Self
 	intersectBy<Key>(
-		other: Self | Entry[],
+		other: Self | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): Self
-	except(other: Self | Entry[]): Self
+	except(other: Self | IterableRoot<Entry>): Self
 	exceptBy<Key>(
-		other: Self | Entry[],
+		other: Self | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): Self
@@ -104,14 +122,14 @@ interface QueryShape<Entry, Async extends boolean, Self> {
 	takeLast(n: number): Self
 	chunk(size: number): SameFlavor<Async, Entry[]>
 	zip<Other, Result>(
-		other: SameFlavor<Async, Other> | Other[],
+		other: SameFlavor<Async, Other> | IterableRoot<Other>,
 		selector: (a: Entry, b: Other) => Result
 	): SameFlavor<Async, Result>
 	selectMany<Output>(
 		selector: (entry: Entry) => SameFlavor<Async, Output> | Output[] | Iterable<Output>
 	): SameFlavor<Async, Output>
 	groupJoin<Inner, Key, Result>(
-		inner: SameFlavor<Async, Inner> | Inner[],
+		inner: SameFlavor<Async, Inner> | IterableRoot<Inner>,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, group: SameFlavor<false, Inner>) => Result
@@ -124,7 +142,7 @@ interface QueryShape<Entry, Async extends boolean, Self> {
 	take(n: number): Self
 	distinct(): Self
 	join<Inner, Key, Result>(
-		inner: SameFlavor<Async, Inner> | Inner[],
+		inner: SameFlavor<Async, Inner> | IterableRoot<Inner>,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
@@ -189,7 +207,13 @@ export function compareBy<Entry>(a: Entry, b: Entry, orders: Ordering<any>[]): n
 	return 0
 }
 export interface QueryProvider {
-	from<Entry>(source: any): QuerySource<Entry>
+	/**
+	 * Provider entry point. The parameter is `never` so each provider narrows
+	 * it: the in-memory provider accepts any {@link IterableRoot} (Array, Set,
+	 * generator — never `string`); table-bound providers (Knex) take a table
+	 * name. Method bivariance keeps both assignable here.
+	 */
+	from<Entry>(source: never): QuerySource<Entry>
 	range(start: number, count: number): QuerySource<number>
 	repeat<T>(value: T, count: number): QuerySource<T>
 	empty<T>(): QuerySource<T>
@@ -256,27 +280,27 @@ export abstract class AQuerySource<Entry> implements QuerySource<Entry> {
 	abstract any(predicate?: (entry: Entry) => boolean): Promise<boolean>
 	abstract all(predicate: (entry: Entry) => boolean): Promise<boolean>
 	abstract contains(value: Entry): Promise<boolean>
-	abstract sequenceEqual(other: QuerySource<Entry> | Entry[]): Promise<boolean>
-	abstract concat(other: QuerySource<Entry> | Entry[]): QuerySource<Entry>
-	abstract union(other: QuerySource<Entry> | Entry[]): QuerySource<Entry>
+	abstract sequenceEqual(other: QuerySource<Entry> | IterableRoot<Entry>): Promise<boolean>
+	abstract concat(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry>
+	abstract union(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry>
 	unionBy<Key>(
-		_other: QuerySource<Entry> | Entry[],
+		_other: QuerySource<Entry> | IterableRoot<Entry>,
 		_k: (entry: Entry) => Key,
 		_c?: (a: Key, b: Key) => boolean
 	): QuerySource<Entry> {
 		throw new Error('unionBy must be implemented by the provider')
 	}
-	abstract intersect(other: QuerySource<Entry> | Entry[]): QuerySource<Entry>
+	abstract intersect(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry>
 	intersectBy<Key>(
-		_other: QuerySource<Entry> | Entry[],
+		_other: QuerySource<Entry> | IterableRoot<Entry>,
 		_k: (entry: Entry) => Key,
 		_c?: (a: Key, b: Key) => boolean
 	): QuerySource<Entry> {
 		throw new Error('intersectBy must be implemented by the provider')
 	}
-	abstract except(other: QuerySource<Entry> | Entry[]): QuerySource<Entry>
+	abstract except(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry>
 	exceptBy<Key>(
-		_other: QuerySource<Entry> | Entry[],
+		_other: QuerySource<Entry> | IterableRoot<Entry>,
 		_k: (entry: Entry) => Key,
 		_c?: (a: Key, b: Key) => boolean
 	): QuerySource<Entry> {
@@ -310,7 +334,7 @@ export abstract class AQuerySource<Entry> implements QuerySource<Entry> {
 		throw new Error('chunk must be implemented by the provider')
 	}
 	zip<Other, Result>(
-		_o: QuerySource<Other> | Other[],
+		_o: QuerySource<Other> | IterableRoot<Other>,
 		_s: (a: Entry, b: Other) => Result
 	): QuerySource<Result> {
 		throw new Error('zip must be implemented by the provider')
@@ -321,7 +345,7 @@ export abstract class AQuerySource<Entry> implements QuerySource<Entry> {
 		throw new Error('selectMany must be implemented by the provider')
 	}
 	groupJoin<Inner, Key, Result>(
-		_a: QuerySource<Inner> | Inner[],
+		_a: QuerySource<Inner> | IterableRoot<Inner>,
 		_b: (entry: Entry) => Key,
 		_c: (inner: Inner) => Key,
 		_d: (outer: Entry, group: SameFlavor<false, Inner>) => Result
@@ -350,7 +374,7 @@ export abstract class AQuerySource<Entry> implements QuerySource<Entry> {
 	abstract take(n: number): QuerySource<Entry>
 	abstract distinct(): QuerySource<Entry>
 	abstract join<Inner, Key, Result>(
-		inner: QuerySource<Inner> | Inner[],
+		inner: QuerySource<Inner> | IterableRoot<Inner>,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,

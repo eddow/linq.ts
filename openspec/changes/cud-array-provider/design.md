@@ -2,7 +2,7 @@
 
 ## Context
 
-`cud.ts` already centralizes ownership (`ACud.check`), the `{}` guard (`assertSelectionAllowed`), and table sugar (`ATableSource`). `array.ts` has no table concept: `ArrayQuerySource.from(arr)` wraps any array with no `db`/`handle`. Constraints: live-ref semantics (query pipelines read the current array contents — CUD must mutate in place so existing queries observe writes), `Entry extends object` (Example keys are real columns), sync in-memory ops exposed as `Promise` to satisfy `CUD`.
+`cud.ts` already centralizes ownership (`ACud.check`), the `{}` guard (`assertSelectionAllowed`), and table sugar (`ATableSource`). `array.ts` has no table concept: `MemQuerySource.from(arr)` wraps any array with no `db`/`handle`. Constraints: live-ref semantics (query pipelines read the current array contents — CUD must mutate in place so existing queries observe writes), `Entry extends object` (Example keys are real columns), sync in-memory ops exposed as `Promise` to satisfy `CUD`.
 
 ## Goals / Non-Goals
 

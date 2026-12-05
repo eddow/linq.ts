@@ -8,6 +8,6 @@
 
 ## 2. Deferred pipeline (only if gate passes)
 
-- [x] 2.1 Rewrite `ArraySubQuerySource` as `Iterable` generator stages carrying pending ops and verify existing `array/query/groupBy.test.ts` pass unchanged
+- [x] 2.1 Rewrite `DirectQuerySource` as `Iterable` generator stages carrying pending ops and verify existing `array/query/groupBy.test.ts` pass unchanged
 - [x] 2.2 Add short-circuit terminals (`first/take/any/all/count(pred)`) with pull-counting tests and verify predicate invoked minimally
 - [x] 2.3 Add re-enumerability + single-application tests (`skip.where`, `skip.select`, mutate-root-re-pull) and verify full `pnpm test` green

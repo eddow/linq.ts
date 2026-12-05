@@ -2,7 +2,7 @@
 
 ## Context
 
-See proposal.md. `ArraySubQuerySource` holds `source:Entry[]` + `orders/skipCount/takeCount/distinctFlag`; `where/select` call `realized()` eagerly. `AQuerySource` contract needs no change. Analysis gate: benchmark before rewrite.
+See proposal.md. `DirectQuerySource` holds `source:Entry[]` + `orders/skipCount/takeCount/distinctFlag`; `where/select` call `realized()` eagerly. `AQuerySource` contract needs no change. Analysis gate: benchmark before rewrite.
 
 ## Goals / Non-Goals
 

@@ -2,7 +2,7 @@
 
 ## 1.1 Benchmarks (2026-12-03, Node 26, tsx)
 
-Eager = current `ArraySubQuerySource` (`realized().filter/map` per link).
+Eager = current `DirectQuerySource` (`realized().filter/map` per link).
 Generator prototype = pull-based `function*` chain, `take(1)` breaks after first yield.
 
 ### where.take(1) — predicate calls + wall time

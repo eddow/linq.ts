@@ -7,7 +7,7 @@ Set combinators, order-sensitive windows and indexed projections with identical 
 ## Requirements
 
 ### Requirement: Concatenation and set combinators
-The system SHALL provide `concat(other)`, `union/intersect/except(other)` (value-equality dedup) and `unionBy/intersectBy/exceptBy(other, keySel)` plus `distinctBy(keySel)`.
+The system SHALL provide `concat(other)`, `union/intersect/except(other)` (value-equality dedup) and `unionBy/intersectBy/exceptBy(other, keySel)` plus `distinctBy(keySel)`, where each `other` accepts `SyncQuerySource<Entry> | Iterable<Entry>` (string excluded) on the in-memory provider.
 
 #### Scenario: Union dedups across sources
 - **WHEN** running `select(dept).union(select(dept))` over users
@@ -16,6 +16,10 @@ The system SHALL provide `concat(other)`, `union/intersect/except(other)` (value
 #### Scenario: ExceptBy keyed difference
 - **WHEN** running `users.exceptBy(managers, u => u.managerId)` style keyed difference
 - **THEN** both providers return rows whose key is absent from the inner side.
+
+#### Scenario: Set and generator other-sides
+- **WHEN** running `from(users).union(new Set(more))`, `.intersect(genOf(more))`, `.except(new Set(more))` and the `By` variants
+- **THEN** results equal the array-`other` results; on the in-memory provider a `has`-bearing inner side is probed instead of scanned.
 
 ### Requirement: Order-sensitive windows and reversal
 The system SHALL provide `reverse()`, `append/prepend(x)`, `skipWhile/takeWhile(pred)`, `skipLast/takeLast(n)`, `chunk(n)`, `zip(other, sel)` and indexed `where((x,i)=>...)` / `select((x,i)=>...)`.

@@ -30,6 +30,6 @@ PARITY-GAPS review found `linq.ts` covers ~45/60 `System.Linq.Enumerable` operat
 
 ## Impact
 
-- Affected code: `packages/core/src/query.ts` (interfaces + `AQuerySource`), `packages/core/src/array.ts` (`ArraySubQuerySource` + `ArrayQuerySource`), `packages/knex/src/index.ts` (`KnexQuerySource` + client-rows fallback), `packages/core/src/provide.ts` re-exports.
+- Affected code: `packages/core/src/query.ts` (interfaces + `AQuerySource`), `packages/core/src/array.ts` (`DirectQuerySource` + `MemQuerySource`), `packages/knex/src/index.ts` (`KnexQuerySource` + client-rows fallback), `packages/core/src/provide.ts` re-exports.
 - **BREAKING** `defaultIfEmpty` call sites (`array.test.ts`, `query-materialization/spec.md` scenario) update from `await q.defaultIfEmpty(x)` to `await q.defaultIfEmpty(x).toArray()/first()`.
 - No new dependencies; Knex SQL stays single-statement where expressible, explicit throw otherwise.

@@ -2,7 +2,7 @@
 
 ## Why
 
-`ArraySubQuerySource` (`packages/core/src/array.ts`) snapshots on every link: `where` does `realized().filter()` now, `select` does `realized().map()` now. Chaining `where().take(1)` evaluates the predicate over all rows (proven: 4-row log for a 1-row take), `first()` sorts everything then takes `[0]`, and `orderBy.skip.where` double-applies `skip` (probe returned `[C,D]` instead of `[B,C,D]`). C# is pull-based: zero work until enumeration, per-element, early-exit, re-enumerable.
+`DirectQuerySource` (`packages/core/src/array.ts`) snapshots on every link: `where` does `realized().filter()` now, `select` does `realized().map()` now. Chaining `where().take(1)` evaluates the predicate over all rows (proven: 4-row log for a 1-row take), `first()` sorts everything then takes `[0]`, and `orderBy.skip.where` double-applies `skip` (probe returned `[C,D]` instead of `[B,C,D]`). C# is pull-based: zero work until enumeration, per-element, early-exit, re-enumerable.
 
 ## What Changes
 

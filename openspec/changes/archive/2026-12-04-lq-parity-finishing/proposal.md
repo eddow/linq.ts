@@ -19,7 +19,7 @@ can claim versioned C# parity with a clean install story.
   `group`/`join`, subqueries in expressions, `let` in join/group keys, chained
   joins, `ascending` + 3-key orderby coverage.
 - Remove all dynamic `import()` from shipped source (`packages/knex/src/index.ts`
-  `stableKey`/`ArraySubQuerySource` lazy loads; check `packages/lq*/src` for the
+  `stableKey`/`DirectQuerySource` lazy loads; check `packages/lq*/src` for the
   same pattern) via static imports or hoisted helpers; replace test-only dynamic
   imports (`lq-v1.test.ts`, `lq-plugin-grammars.test.ts` `node:fs`) with static
   imports where bundler-safe, keeping a documented allow-list only where a static

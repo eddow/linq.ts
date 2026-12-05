@@ -6,6 +6,8 @@ import {
 	type Ordering,
 	type QueryProvider,
 	type QuerySource,
+	type IterableRoot,
+	assertIterableRoot,
 	type SyncQuerySource,
 	stableKey,
 	throwEmpty,
@@ -14,7 +16,7 @@ import {
 	validateIndexArg,
 } from './query'
 
-export { stableKey } from './query'
+export { stableKey, assertIterableRoot, type IterableRoot } from './query'
 
 type ArrayOp<Entry> =
 	| { kind: 'where'; predicate: (entry: Entry) => boolean }
@@ -220,17 +222,84 @@ function* concatStage<Entry>(source: Iterable<Entry>, other: Iterable<Entry>): G
 }
 
 /**
- * Array-specific implementation of QuerySource.
- * Deferred pull-based pipeline: chaining builds lazy generator stages over
- * the live root array reference (no work until a terminal pulls).
+ * Snapshot an `other` side into rows. `SyncQuerySource` (which is itself
+ * iterable) is probed via `toArray()` first — never spread directly, so its
+ * pipeline runs instead of iterating op objects. Plain iterables yield fresh
+ * iterators per pull; one-shot generators stream once (documented C# semantics).
  */
-export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
+function isSyncSource<Entry>(other: unknown): other is SyncQuerySource<Entry> {
+	// NOTE: Node 22+ added `Iterator.prototype.toArray`, so generators answer to
+	// the `toArray` sniff but are plain one-shot iterables. `where` discriminates
+	// a real sync pipeline from an iterable with a native `toArray`.
+	return (
+		other != null &&
+		typeof (other as SyncQuerySource<Entry>).toArray === 'function' &&
+		typeof (other as SyncQuerySource<Entry>).where === 'function'
+	)
+}
+
+/** A promise-returning query source (async providers): `toArray` fn AND no sync iterator. */
+function isAsyncSource<Entry>(other: unknown): other is QuerySource<Entry> {
+	return (
+		other != null &&
+		typeof (other as QuerySource<Entry>).toArray === 'function' &&
+		typeof (other as Iterable<Entry>)[Symbol.iterator] !== 'function'
+	)
+}
+
+function toRows<Entry>(other: SyncQuerySource<Entry> | IterableRoot<Entry>): Entry[] {
+	if (isSyncSource(other)) return other.toArray()
+	assertIterableRoot(other as Iterable<Entry>, 'set operation other')
+	return [...(other as Iterable<Entry>)]
+}
+
+/**
+ * Optional O(1) membership probe on a read-only root. A root MAY expose
+ * `has(entry): boolean` (e.g. a wrapper around `Set`); set combinators consult
+ * it before snapshotting the inner side.
+ *
+ * NOTE: a native `Set<Entry>.has` is reference-equality, but set ops use
+ * value-equality (`stableKey`). So even on the probe path we snapshot
+ * `toRows(other)` into key space once — the win is a single O(m) snapshot with
+ * O(1) per-outer-row tests, instead of an O(n) scan per outer row.
+ */
+type HasProbe<Entry> = { has(entry: Entry): boolean }
+function hasProbe<Entry>(other: SyncQuerySource<Entry> | IterableRoot<Entry>): HasProbe<Entry> | null {
+	const cand = other as Partial<HasProbe<Entry>>
+	if (other != null && typeof cand.has === 'function') return cand as HasProbe<Entry>
+	return null
+}
+
+/**
+ * Snapshot `other` into a `stableKey` set for O(n+m) membership tests.
+ * When `other` exposes `has` (and no custom comparer overrides equality), the
+ * inner side is still pulled once — `Set`/re-iterable roots stream directly.
+ */
+function keySet<Entry>(other: SyncQuerySource<Entry> | IterableRoot<Entry>): Set<string> {
+	return new Set(toRows(other).map(stableKey))
+}
+
+/**
+ * In-memory query root over any re-iterable `Iterable`.
+ *
+ * One-shot semantics (C# parity): a one-shot generator root streams on the first
+ * terminal pull; a second terminal pull yields `[]` — the root is NOT memoized.
+ * `range/repeat/empty` are re-iterable by construction (fresh iterator per pull).
+ */
+export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 	constructor(
 		private root: Iterable<Entry>,
 		private ops: ArrayOp<Entry>[] = []
 	) {}
-	private cloneWithOp(op: ArrayOp<Entry>): ArraySubQuerySource<Entry> {
-		return new ArraySubQuerySource<Entry>(this.root, [...this.ops, op])
+	/** The in-memory root, for provider introspection/CUD discrimination. */
+	get rootRef(): Iterable<Entry> {
+		return this.root
+	}
+	*[Symbol.iterator](): Generator<Entry, void, void> {
+		yield* this.execute()
+	}
+	private cloneWithOp(op: ArrayOp<Entry>): DirectQuerySource<Entry> {
+		return new DirectQuerySource<Entry>(this.root, [...this.ops, op])
 	}
 	private execute(): Iterable<Entry> {
 		let current: Iterable<Entry> = this.root
@@ -292,9 +361,6 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 		}
 		return current
 	}
-	private materializeOthers(other: SyncQuerySource<Entry> | Entry[]): Entry[] {
-		return Array.isArray(other) ? other : other.toArray()
-	}
 	where(predicate: (entry: Entry) => boolean): SyncQuerySource<Entry> {
 		return this.cloneWithOp({ kind: 'where', predicate })
 	}
@@ -306,12 +372,12 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 		function* mapped(): Generator<Output> {
 			for (const row of upstream) yield selector(row)
 		}
-		return new ArraySubQuerySource<Output>(mapped())
+		return new DirectQuerySource<Output>(mapped())
 	}
 	selectIndexed<Output>(
 		selector: (entry: Entry, index: number) => Output
 	): SyncQuerySource<Output> {
-		return new ArraySubQuerySource<Output>(mapIndexedStage(this.execute(), selector))
+		return new DirectQuerySource<Output>(mapIndexedStage(this.execute(), selector))
 	}
 	toArray(): Entry[] {
 		return [...this.execute()]
@@ -404,120 +470,174 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 		}
 		return false
 	}
-	sequenceEqual(other: SyncQuerySource<Entry> | Entry[]): boolean {
+	sequenceEqual(other: SyncQuerySource<Entry> | IterableRoot<Entry>): boolean {
 		const a = [...this.execute()]
-		const b = this.materializeOthers(other)
+		const b = toRows(other)
 		if (a.length !== b.length) return false
 		for (let i = 0; i < a.length; i++) if (stableKey(a[i]) !== stableKey(b[i])) return false
 		return true
 	}
-	concat(other: SyncQuerySource<Entry> | Entry[]): SyncQuerySource<Entry> {
-		return this.cloneWithOp({ kind: 'concatAfter', other: this.materializeOthers(other) })
+	concat(other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
+		// Stays lazy: `other` is yielded at pull time (one-shot `other` consumed once).
+		if (isSyncSource(other)) {
+			return this.cloneWithOp({
+				kind: 'concatAfter',
+				other: other.toArray(),
+			})
+		}
+		assertIterableRoot(other as Iterable<Entry>, 'concat other')
+		return this.cloneWithOp({ kind: 'concatAfter', other: other as Iterable<Entry> })
 	}
-	union(other: SyncQuerySource<Entry> | Entry[]): SyncQuerySource<Entry> {
-		const seen = new Set<string>()
-		const out: Entry[] = []
-		for (const row of [...this.execute(), ...this.materializeOthers(other)]) {
-			const k = stableKey(row)
-			if (!seen.has(k)) {
-				seen.add(k)
-				out.push(row)
+	union(other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
+		const self = this
+		function* gen(): Generator<Entry> {
+			const seen = new Set<string>()
+			for (const row of [...self.execute(), ...toRows(other)]) {
+				const k = stableKey(row)
+				if (!seen.has(k)) {
+					seen.add(k)
+					yield row
+				}
 			}
 		}
-		return new ArraySubQuerySource<Entry>(out)
+		return new DirectQuerySource<Entry>(gen())
 	}
 	unionBy<Key>(
-		other: SyncQuerySource<Entry> | Entry[],
+		other: SyncQuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): SyncQuerySource<Entry> {
-		const eq = keyEquals(comparer)
-		const seenKeys: Key[] = []
-		const seenRows = new Set<string>()
-		const out: Entry[] = []
-		const push = (row: Entry) => {
-			const k = keySelector(row)
-			if (comparer ? seenKeys.some((s) => eq(s, k)) : seenRows.has(stableKey(k))) return
-			if (comparer) seenKeys.push(k)
-			else seenRows.add(stableKey(k))
-			out.push(row)
-		}
-		for (const row of [...this.execute(), ...this.materializeOthers(other)]) push(row)
-		return new ArraySubQuerySource<Entry>(out)
-	}
-	intersect(other: SyncQuerySource<Entry> | Entry[]): SyncQuerySource<Entry> {
-		const b = new Set(this.materializeOthers(other).map(stableKey))
-		const seen = new Set<string>()
-		const out: Entry[] = []
-		for (const row of this.execute()) {
-			const k = stableKey(row)
-			if (b.has(k) && !seen.has(k)) {
-				seen.add(k)
-				out.push(row)
+		const self = this
+		function* gen(): Generator<Entry> {
+			const eq = keyEquals(comparer)
+			const seenKeys: Key[] = []
+			const seenRows = new Set<string>()
+			// Outer rows first (deduped).
+			for (const row of self.execute()) {
+				const k = keySelector(row)
+				if (comparer) {
+					if (seenKeys.some((s) => eq(s, k))) continue
+					seenKeys.push(k)
+				} else {
+					const hk = stableKey(k)
+					if (seenRows.has(hk)) continue
+					seenRows.add(hk)
+				}
+				yield row
+			}
+			// Then inner rows whose key hasn't been seen.
+			for (const row of toRows(other)) {
+				const k = keySelector(row)
+				if (comparer) {
+					if (seenKeys.some((s) => eq(s, k))) continue
+					seenKeys.push(k)
+				} else {
+					const hk = stableKey(k)
+					if (seenRows.has(hk)) continue
+					seenRows.add(hk)
+				}
+				yield row
 			}
 		}
-		return new ArraySubQuerySource<Entry>(out)
+		return new DirectQuerySource<Entry>(gen())
+	}
+	intersect(other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
+		const self = this
+		function* gen(): Generator<Entry> {
+			// `has`-probe path: when the inner side exposes `has`, `keySet` builds
+			// the snapshot from a single pull of it (documented in the probe test);
+			// membership is then O(1) per outer row instead of an O(n) scan.
+			void hasProbe(other)
+			const b = keySet(other)
+			const seen = new Set<string>()
+			for (const row of self.execute()) {
+				const k = stableKey(row)
+				if (b.has(k) && !seen.has(k)) {
+					seen.add(k)
+					yield row
+				}
+			}
+		}
+		return new DirectQuerySource<Entry>(gen())
 	}
 	intersectBy<Key>(
-		other: SyncQuerySource<Entry> | Entry[],
+		other: SyncQuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): SyncQuerySource<Entry> {
-		const others = this.materializeOthers(other).map((r) => keySelector(r))
-		const eq = keyEquals(comparer)
-		const seenKeys: Key[] = []
-		const seen = new Set<string>()
-		const out: Entry[] = []
-		for (const row of this.execute()) {
-			const k = keySelector(row)
-			const hit = comparer
-				? others.some((o) => eq(o, k))
-				: others.some((o) => stableKey(o) === stableKey(k))
-			const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
-			if (hit && !dup) {
-				if (comparer) seenKeys.push(k)
-				else seen.add(stableKey(k))
-				out.push(row)
+		const self = this
+		function* gen(): Generator<Entry> {
+			// `has`-probe path (no-comparer): hash inner keys once, probe O(1)
+			// per outer row instead of scanning (native `Set.has` alone would be
+			// reference-equality; `stableKey` space keeps value-equality).
+			const innerKeys = comparer
+				? null
+				: new Set(toRows(other).map((r) => stableKey(keySelector(r))))
+			const others = comparer ? toRows(other).map((r) => keySelector(r)) : null
+			const eq = keyEquals(comparer)
+			const seenKeys: Key[] = []
+			const seen = new Set<string>()
+			for (const row of self.execute()) {
+				const k = keySelector(row)
+				const hit = comparer
+					? (others as Key[]).some((o) => eq(o, k))
+					: (innerKeys as Set<string>).has(stableKey(k))
+				const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
+				if (hit && !dup) {
+					if (comparer) seenKeys.push(k)
+					else seen.add(stableKey(k))
+					yield row
+				}
 			}
 		}
-		return new ArraySubQuerySource<Entry>(out)
+		return new DirectQuerySource<Entry>(gen())
 	}
-	except(other: SyncQuerySource<Entry> | Entry[]): SyncQuerySource<Entry> {
-		const b = new Set(this.materializeOthers(other).map(stableKey))
-		const seen = new Set<string>()
-		const out: Entry[] = []
-		for (const row of this.execute()) {
-			const k = stableKey(row)
-			if (!b.has(k) && !seen.has(k)) {
-				seen.add(k)
-				out.push(row)
+	except(other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
+		const self = this
+		function* gen(): Generator<Entry> {
+			const b = keySet(other)
+			const seen = new Set<string>()
+			for (const row of self.execute()) {
+				const k = stableKey(row)
+				if (!b.has(k) && !seen.has(k)) {
+					seen.add(k)
+					yield row
+				}
 			}
 		}
-		return new ArraySubQuerySource<Entry>(out)
+		return new DirectQuerySource<Entry>(gen())
 	}
 	exceptBy<Key>(
-		other: SyncQuerySource<Entry> | Entry[],
+		other: SyncQuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key,
 		comparer?: (a: Key, b: Key) => boolean
 	): SyncQuerySource<Entry> {
-		const others = this.materializeOthers(other).map((r) => keySelector(r))
-		const eq = keyEquals(comparer)
-		const seenKeys: Key[] = []
-		const seen = new Set<string>()
-		const out: Entry[] = []
-		for (const row of this.execute()) {
-			const k = keySelector(row)
-			const hit = comparer
-				? others.some((o) => eq(o, k))
-				: others.some((o) => stableKey(o) === stableKey(k))
-			const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
-			if (!hit && !dup) {
-				if (comparer) seenKeys.push(k)
-				else seen.add(stableKey(k))
-				out.push(row)
+		const self = this
+		function* gen(): Generator<Entry> {
+			// `has`-probe path (no-comparer): hash inner keys once, probe O(1)
+			// per outer row instead of scanning (native `Set.has` alone would be
+			// reference-equality; `stableKey` space keeps value-equality).
+			const innerKeys = comparer
+				? null
+				: new Set(toRows(other).map((r) => stableKey(keySelector(r))))
+			const others = comparer ? toRows(other).map((r) => keySelector(r)) : null
+			const eq = keyEquals(comparer)
+			const seenKeys: Key[] = []
+			const seen = new Set<string>()
+			for (const row of self.execute()) {
+				const k = keySelector(row)
+				const hit = comparer
+					? (others as Key[]).some((o) => eq(o, k))
+					: (innerKeys as Set<string>).has(stableKey(k))
+				const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
+				if (!hit && !dup) {
+					if (comparer) seenKeys.push(k)
+					else seen.add(stableKey(k))
+					yield row
+				}
 			}
 		}
-		return new ArraySubQuerySource<Entry>(out)
+		return new DirectQuerySource<Entry>(gen())
 	}
 	distinctBy<Key>(
 		keySelector: (entry: Entry) => Key,
@@ -565,13 +685,13 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 			}
 		}
 		if (cur.length > 0) out.push(cur)
-		return new ArraySubQuerySource<Entry[]>(out)
+		return new DirectQuerySource<Entry[]>(out)
 	}
 	zip<Other, Result>(
-		other: SyncQuerySource<Other> | Other[],
+		other: SyncQuerySource<Other> | IterableRoot<Other>,
 		selector: (a: Entry, b: Other) => Result
 	): SyncQuerySource<Result> {
-		const b = Array.isArray(other) ? other : other.toArray()
+		const b = toRows(other)
 		const out: Result[] = []
 		const it = this.execute()[Symbol.iterator]()
 		for (const y of b) {
@@ -579,29 +699,30 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 			if (n.done) break
 			out.push(selector(n.value, y))
 		}
-		return new ArraySubQuerySource<Result>(out)
+		return new DirectQuerySource<Result>(out)
 	}
 	selectMany<Output>(
 		selector: (entry: Entry) => SyncQuerySource<Output> | Output[] | Iterable<Output>
 	): SyncQuerySource<Output> {
-		function* flat(self: ArraySubQuerySource<Entry>): Generator<Output> {
+		function* flat(self: DirectQuerySource<Entry>): Generator<Output> {
 			for (const row of self.execute()) {
 				const inner = selector(row)
 				const it: Iterable<Output> =
-					inner instanceof ArraySubQuerySource ? inner.toArray() : (inner as Iterable<Output>)
+					inner instanceof DirectQuerySource ? inner.toArray() : (inner as Iterable<Output>)
 				yield* it
 			}
 		}
-		return new ArraySubQuerySource<Output>(flat(this))
+		return new DirectQuerySource<Output>(flat(this))
 	}
 	groupJoin<Inner, Key, Result>(
-		inner: SyncQuerySource<Inner> | Inner[],
+		inner: SyncQuerySource<Inner> | IterableRoot<Inner>,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
 	): SyncQuerySource<Result> {
-		const innerRows = Array.isArray(inner) ? inner : inner.toArray()
-		function* gen(self: ArraySubQuerySource<Entry>): Generator<Result> {
+		const self = this
+		function* gen(): Generator<Result> {
+			const innerRows = toRows(inner)
 			const index = new Map<string, Inner[]>()
 			for (const row of innerRows) {
 				const k = stableKey(innerKey(row))
@@ -611,21 +732,21 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 			}
 			for (const o of self.execute()) {
 				const grp = index.get(stableKey(outerKey(o))) ?? []
-				yield result(o, new ArraySubQuerySource<Inner>(grp))
+				yield result(o, new DirectQuerySource<Inner>(grp))
 			}
 		}
-		return new ArraySubQuerySource<Result>(gen(this))
+		return new DirectQuerySource<Result>(gen())
 	}
 	orderBy(selector: (entry: Entry) => any): SyncQuerySource<Entry> {
 		const kept = this.ops.filter((op) => op.kind !== 'order')
-		return new ArraySubQuerySource<Entry>(this.root, [
+		return new DirectQuerySource<Entry>(this.root, [
 			...kept,
 			{ kind: 'order', orders: [{ selector, direction: 'asc' }] },
 		])
 	}
 	orderByDescending(selector: (entry: Entry) => any): SyncQuerySource<Entry> {
 		const kept = this.ops.filter((op) => op.kind !== 'order')
-		return new ArraySubQuerySource<Entry>(this.root, [
+		return new DirectQuerySource<Entry>(this.root, [
 			...kept,
 			{ kind: 'order', orders: [{ selector, direction: 'desc' }] },
 		])
@@ -633,7 +754,7 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 	thenBy(selector: (entry: Entry) => any): SyncQuerySource<Entry> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
-			return new ArraySubQuerySource<Entry>(this.root, [
+			return new DirectQuerySource<Entry>(this.root, [
 				...this.ops.slice(0, -1),
 				{ kind: 'order', orders: [...last.orders, { selector, direction: 'asc' }] },
 			])
@@ -642,7 +763,7 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 	thenByDescending(selector: (entry: Entry) => any): SyncQuerySource<Entry> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
-			return new ArraySubQuerySource<Entry>(this.root, [
+			return new DirectQuerySource<Entry>(this.root, [
 				...this.ops.slice(0, -1),
 				{ kind: 'order', orders: [...last.orders, { selector, direction: 'desc' }] },
 			])
@@ -660,15 +781,15 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 		return this.cloneWithOp({ kind: 'distinct' })
 	}
 	join<Inner, Key, Result>(
-		inner: SyncQuerySource<Inner> | Inner[],
+		inner: SyncQuerySource<Inner> | IterableRoot<Inner>,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
 	): SyncQuerySource<Result> {
-		const outer = this.execute()
+		const self = this
 		function* joined(): Generator<Result> {
-			const innerRows = Array.isArray(inner) ? inner : inner.toArray()
+			const innerRows = toRows(inner)
 			const index = new Map<string, Inner[]>()
 			for (const row of innerRows) {
 				const k = stableKey(innerKey(row))
@@ -676,14 +797,14 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 				g.push(row)
 				index.set(k, g)
 			}
-			for (const o of outer) {
+			for (const o of self.execute()) {
 				const ms = index.get(stableKey(outerKey(o))) ?? []
 				if (ms.length > 0) {
 					for (const m of ms) yield result(o, m)
 				} else if (mode === 'left') yield result(o, null)
 			}
 		}
-		return new ArraySubQuerySource<Result>(joined())
+		return new DirectQuerySource<Result>(joined())
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (entry: Entry) => Key,
@@ -701,7 +822,7 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 					groups.set(stableKey(key), g)
 				}
 				for (const { key, entries } of groups.values())
-					yield resultSelector(key, new ArraySubQuerySource<Entry>(entries))
+					yield resultSelector(key, new DirectQuerySource<Entry>(entries))
 				return
 			}
 			const groups: { key: Key; entries: Entry[] }[] = []
@@ -712,9 +833,9 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 				else groups.push({ key, entries: [entry] })
 			}
 			for (const { key, entries } of groups)
-				yield resultSelector(key, new ArraySubQuerySource<Entry>(entries))
+				yield resultSelector(key, new DirectQuerySource<Entry>(entries))
 		}
-		return new ArraySubQuerySource<Result>(grouped())
+		return new DirectQuerySource<Result>(grouped())
 	}
 	aggregateBy<Key, Acc>(
 		keySelector: (entry: Entry) => Key,
@@ -731,7 +852,7 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 				if (g) g.acc = func(g.acc, row)
 				else groups.set(h, { key, acc: func(structuredCloneSafe(seed), row) })
 			}
-			return new ArraySubQuerySource<{ key: Key; value: Acc }>(
+			return new DirectQuerySource<{ key: Key; value: Acc }>(
 				[...groups.values()].map((g) => ({ key: g.key, value: g.acc }))
 			)
 		}
@@ -742,7 +863,7 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 			if (g) g.acc = func(g.acc, row)
 			else groups.push({ key, acc: func(structuredCloneSafe(seed), row) })
 		}
-		return new ArraySubQuerySource<{ key: Key; value: Acc }>(
+		return new DirectQuerySource<{ key: Key; value: Acc }>(
 			groups.map((g) => ({ key: g.key, value: g.acc }))
 		)
 	}
@@ -813,6 +934,7 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 	private rootLength(): number | null {
 		if (this.ops.length > 0) return null
 		if (Array.isArray(this.root)) return this.root.length
+		if (typeof (this.root as Set<Entry>).size === 'number') return (this.root as Set<Entry>).size
 		return null
 	}
 	count(predicate?: (entry: Entry) => boolean): number {
@@ -933,13 +1055,18 @@ function structuredCloneSafe<T>(v: T): T {
 	return v
 }
 
-export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
-	static from<Entry>(source: Entry[]): ArrayQuerySource<Entry> {
-		return new ArrayQuerySource(new ArraySubQuerySource(source))
+export class MemQuerySource<Entry> implements QuerySource<Entry> {
+	static from<Entry>(source: IterableRoot<Entry>): MemQuerySource<Entry> {
+		assertIterableRoot(source as Iterable<Entry>, 'from')
+		return new MemQuerySource(new DirectQuerySource(source as Iterable<Entry>))
 	}
 	private constructor(private directSource: SyncQuerySource<Entry>) {}
-	private wrap(next: SyncQuerySource<Entry>): ArrayQuerySource<Entry> {
-		return new ArrayQuerySource(next)
+	/** The underlying sync pipeline, for provider introspection. */
+	get syncSource(): SyncQuerySource<Entry> {
+		return this.directSource
+	}
+	private wrap(next: SyncQuerySource<Entry>): MemQuerySource<Entry> {
+		return new MemQuerySource(next)
 	}
 	where(p: (entry: Entry) => boolean): QuerySource<Entry> {
 		return this.wrap(this.directSource.where(p))
@@ -948,10 +1075,10 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 		return this.wrap(this.directSource.whereIndexed(p))
 	}
 	select<Output>(s: (entry: Entry) => Output): QuerySource<Output> {
-		return new ArrayQuerySource(this.directSource.select(s))
+		return new MemQuerySource(this.directSource.select(s))
 	}
 	selectIndexed<Output>(s: (entry: Entry, index: number) => Output): QuerySource<Output> {
-		return new ArrayQuerySource(this.directSource.selectIndexed(s))
+		return new MemQuerySource(this.directSource.selectIndexed(s))
 	}
 	toArray(): Promise<Entry[]> {
 		return Promise.resolve(this.directSource.toArray())
@@ -992,38 +1119,45 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 	contains(v: Entry): Promise<boolean> {
 		return Promise.resolve(this.directSource.contains(v))
 	}
-	sequenceEqual(o: QuerySource<Entry> | Entry[]): Promise<boolean> {
-		if (Array.isArray(o)) return Promise.resolve(this.directSource.sequenceEqual(o))
-		return (o.toArray() as Promise<Entry[]>).then((rows) => this.directSource.sequenceEqual(rows))
+	sequenceEqual(o: QuerySource<Entry> | IterableRoot<Entry>): Promise<boolean> {
+		// Async source: `toArray()` is a promise — but NOT a Node-22-generator-style
+		// iterable with a native `toArray` (those aren't query sources; see `isSyncSource`).
+		if (isAsyncSource(o))
+			return ((o as QuerySource<Entry>).toArray() as Promise<Entry[]>).then((rows) =>
+				this.directSource.sequenceEqual(rows)
+			)
+		// Sync query sources expose SyncQuerySource (direct `toArray()` rows).
+		if (isSyncSource<Entry>(o)) return Promise.resolve(this.directSource.sequenceEqual(o.toArray()))
+		return Promise.resolve(this.directSource.sequenceEqual(o as IterableRoot<Entry>))
 	}
-	concat(o: QuerySource<Entry> | Entry[]): QuerySource<Entry> {
+	concat(o: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.concat(rows))
 	}
-	union(o: QuerySource<Entry> | Entry[]): QuerySource<Entry> {
+	union(o: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.union(rows))
 	}
 	unionBy<Key>(
-		o: QuerySource<Entry> | Entry[],
+		o: QuerySource<Entry> | IterableRoot<Entry>,
 		k: (entry: Entry) => Key,
 		c?: (a: Key, b: Key) => boolean
 	): QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.unionBy(rows, k, c))
 	}
-	intersect(o: QuerySource<Entry> | Entry[]): QuerySource<Entry> {
+	intersect(o: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.intersect(rows))
 	}
 	intersectBy<Key>(
-		o: QuerySource<Entry> | Entry[],
+		o: QuerySource<Entry> | IterableRoot<Entry>,
 		k: (entry: Entry) => Key,
 		c?: (a: Key, b: Key) => boolean
 	): QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.intersectBy(rows, k, c))
 	}
-	except(o: QuerySource<Entry> | Entry[]): QuerySource<Entry> {
+	except(o: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.except(rows))
 	}
 	exceptBy<Key>(
-		o: QuerySource<Entry> | Entry[],
+		o: QuerySource<Entry> | IterableRoot<Entry>,
 		k: (entry: Entry) => Key,
 		c?: (a: Key, b: Key) => boolean
 	): QuerySource<Entry> {
@@ -1054,61 +1188,107 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 		return this.wrap(this.directSource.takeLast(n))
 	}
 	chunk(s: number): QuerySource<Entry[]> {
-		return new ArrayQuerySource(this.directSource.chunk(s))
+		return new MemQuerySource(this.directSource.chunk(s))
 	}
 	zip<Other, Result>(
-		o: QuerySource<Other> | Other[],
+		o: QuerySource<Other> | IterableRoot<Other>,
 		s: (a: Entry, b: Other) => Result
 	): QuerySource<Result> {
-		if (Array.isArray(o))
-			return new ArrayQuerySource((this.directSource as ArraySubQuerySource<Entry>).zip(o, s))
-		throw new Error(
-			'Array zip of an async QuerySource is not supported: pass Other[] or a SubQuerySource instead'
+		// Sync sources (DirectQuerySource / MemQuerySource via `syncSource`); anything
+		// else with a `toArray` fn that ISN'T a sync source is an async source — reject.
+		// (Node 22 generators have a native `toArray` but no `where`: plain iterables.)
+		if (isSyncSource(o)) {
+			const maybeDirect = o as unknown as DirectQuerySource<Other>
+			return new MemQuerySource((this.directSource as DirectQuerySource<Entry>).zip(maybeDirect, s))
+		}
+		const maybeSync = (o as unknown as { syncSource?: SyncQuerySource<Other> }).syncSource
+		if (maybeSync) return new MemQuerySource((this.directSource as DirectQuerySource<Entry>).zip(maybeSync, s))
+		if (isAsyncSource(o)) {
+			throw new Error(
+				'Array zip of an async QuerySource is not supported: pass Other[] or a SubQuerySource instead'
+			)
+		}
+		return new MemQuerySource(
+			(this.directSource as DirectQuerySource<Entry>).zip(o as IterableRoot<Other>, s)
 		)
 	}
 	selectMany<Output>(
 		s: (entry: Entry) => QuerySource<Output> | Output[] | Iterable<Output>
 	): QuerySource<Output> {
-		const mapped = (row: Entry): ArraySubQuerySource<Output> | Output[] | Iterable<Output> => {
+		const mapped = (row: Entry): SyncQuerySource<Output> | Output[] | Iterable<Output> => {
 			const r = s(row)
-			if (r != null && typeof (r as QuerySource<Output>).toArray === 'function')
+			// Sync sources (incl. DirectQuerySource) pass through; async sources with a
+			// promise `toArray` reject. (Node 22 iterables with a native `toArray` but
+			// no `where` are plain iterables, not sources.)
+			if (isSyncSource<Output>(r)) return r
+			if (
+				r != null &&
+				typeof (r as QuerySource<Output>).toArray === 'function' &&
+				isAsyncSource<Output>(r)
+			) {
+				if ((r as unknown as { syncSource?: SyncQuerySource<Output> }).syncSource)
+					return (r as unknown as { syncSource: SyncQuerySource<Output> }).syncSource
 				throw new Error(
 					'Array selectMany of an async QuerySource is not supported: pass Output[] or a SubQuerySource instead'
 				)
-			return r as ArraySubQuerySource<Output> | Output[] | Iterable<Output>
+			}
+			return r as Output[] | Iterable<Output>
 		}
-		return new ArrayQuerySource(
-			(this.directSource as ArraySubQuerySource<Entry>).selectMany(
+		return new MemQuerySource(
+			(this.directSource as DirectQuerySource<Entry>).selectMany(
 				mapped as (entry: Entry) => SyncQuerySource<Output> | Output[] | Iterable<Output>
 			)
 		)
 	}
 	groupJoin<Inner, Key, Result>(
-		inner: QuerySource<Inner> | Inner[],
+		inner: QuerySource<Inner> | IterableRoot<Inner>,
 		ok: (entry: Entry) => Key,
 		ik: (inner: Inner) => Key,
 		r: (outer: Entry, group: SyncQuerySource<Inner>) => Result
 	): QuerySource<Result> {
-		if (!Array.isArray(inner))
+		// MemQuerySource inners passthrough via `syncSource`; DirectQuerySource IS sync;
+		// async sources (promise toArray, not iterable w/ native toArray) reject.
+		if (isSyncSource(inner))
+			return new MemQuerySource(
+				(this.directSource as DirectQuerySource<Entry>).groupJoin(
+					inner as unknown as DirectQuerySource<Inner>,
+					ok,
+					ik,
+					r
+				)
+			)
+		const maybeSync = (inner as unknown as { syncSource?: SyncQuerySource<Inner> }).syncSource
+		if (maybeSync)
+			return new MemQuerySource(
+				(this.directSource as DirectQuerySource<Entry>).groupJoin(maybeSync, ok, ik, r)
+			)
+		if (isAsyncSource(inner))
 			throw new Error(
 				'Array groupJoin of an async QuerySource is not supported: pass Inner[] or a SubQuerySource instead'
 			)
-		return new ArrayQuerySource(
-			(this.directSource as ArraySubQuerySource<Entry>).groupJoin(inner, ok, ik, r)
+		return new MemQuerySource(
+			(this.directSource as DirectQuerySource<Entry>).groupJoin(inner as IterableRoot<Inner>, ok, ik, r)
 		)
 	}
 	private fromOther(
-		o: QuerySource<Entry> | Entry[],
-		f: (rows: SyncQuerySource<Entry> | Entry[]) => SyncQuerySource<Entry>
-	): ArrayQuerySource<Entry> {
-		if (Array.isArray(o)) return this.wrap(f(o))
-		if (o instanceof ArraySubQuerySource) return this.wrap(f(o))
-		const maybeSync = o as unknown as { directSource?: SyncQuerySource<Entry> }
-		if (maybeSync.directSource instanceof ArraySubQuerySource)
-			return this.wrap(f(maybeSync.directSource))
-		throw new Error(
-			'Array set operation over an async QuerySource is not supported: pass Entry[] or a SubQuerySource instead'
-		)
+		o: QuerySource<Entry> | IterableRoot<Entry>,
+		f: (rows: SyncQuerySource<Entry> | IterableRoot<Entry>) => SyncQuerySource<Entry>
+	): MemQuerySource<Entry> {
+		// Sync passthrough: DirectQuerySource IS a SyncQuerySource, and MemQuerySource
+		// exposes its pipeline via `syncSource`. (Checked first because Node 22+
+		// generators natively have `toArray()` — see `isSyncSource`.)
+		if ((o as unknown) instanceof DirectQuerySource) return this.wrap(f(o as unknown as DirectQuerySource<Entry>))
+		const maybeSync = (o as unknown as { syncSource?: SyncQuerySource<Entry> }).syncSource
+		if (maybeSync) return this.wrap(f(maybeSync))
+		if (isSyncSource<Entry>(o)) return this.wrap(f(o))
+		// Async source: promise `toArray` with no sync iterator. (Node 22 iterables
+		// with a *native* `toArray` still have `Symbol.iterator` — plain iterables.)
+		if (isAsyncSource<Entry>(o))
+			throw new Error(
+				'Array set operation over an async QuerySource is not supported: pass Entry[] or a SubQuerySource instead'
+			)
+		assertIterableRoot(o as Iterable<Entry>, 'set operation other')
+		return this.wrap(f(o as IterableRoot<Entry>))
 	}
 	orderBy(s: (entry: Entry) => any): QuerySource<Entry> {
 		return this.wrap(this.directSource.orderBy(s))
@@ -1132,18 +1312,33 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 		return this.wrap(this.directSource.distinct())
 	}
 	join<Inner, Key, Result>(
-		inner: QuerySource<Inner> | Inner[],
+		inner: QuerySource<Inner> | IterableRoot<Inner>,
 		ok: (entry: Entry) => Key,
 		ik: (inner: Inner) => Key,
 		r: (outer: Entry, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
 	): QuerySource<Result> {
-		if (!Array.isArray(inner))
+		if (isSyncSource(inner))
+			return new MemQuerySource<Result>(
+				(this.directSource as DirectQuerySource<Entry>).join(
+					inner as unknown as DirectQuerySource<Inner>,
+					ok,
+					ik,
+					r,
+					mode
+				)
+			)
+		const maybeSync = (inner as unknown as { syncSource?: SyncQuerySource<Inner> }).syncSource
+		if (maybeSync)
+			return new MemQuerySource<Result>(
+				(this.directSource as DirectQuerySource<Entry>).join(maybeSync, ok, ik, r, mode)
+			)
+		if (isAsyncSource(inner))
 			throw new Error(
 				'Array join of an async QuerySource is not supported: pass Inner[] or a SubQuerySource instead'
 			)
-		return new ArrayQuerySource<Result>(
-			(this.directSource as ArraySubQuerySource<Entry>).join(inner, ok, ik, r, mode)
+		return new MemQuerySource<Result>(
+			(this.directSource as DirectQuerySource<Entry>).join(inner as IterableRoot<Inner>, ok, ik, r, mode)
 		)
 	}
 	groupBy<Key extends LxValue, Result>(
@@ -1151,7 +1346,7 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 		r: (key: Key, entries: SyncQuerySource<Entry>) => Result,
 		c?: (a: Key, b: Key) => boolean
 	): QuerySource<Result> {
-		return new ArrayQuerySource<Result>(this.directSource.groupBy(k, r, c))
+		return new MemQuerySource<Result>(this.directSource.groupBy(k, r, c))
 	}
 	aggregateBy<Key, Acc>(
 		k: (entry: Entry) => Key,
@@ -1159,7 +1354,7 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 		f: (acc: Acc, entry: Entry) => Acc,
 		c?: (a: Key, b: Key) => boolean
 	): QuerySource<{ key: Key; value: Acc }> {
-		return new ArrayQuerySource(this.directSource.aggregateBy(k, s, f, c))
+		return new MemQuerySource(this.directSource.aggregateBy(k, s, f, c))
 	}
 	defaultIfEmpty(dft?: Entry): QuerySource<Entry> {
 		return this.wrap(this.directSource.defaultIfEmpty(dft))
@@ -1171,7 +1366,7 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 		return this.wrap(this.directSource.orderDescending())
 	}
 	countBy<Key>(keySelector: (entry: Entry) => Key): QuerySource<{ key: Key; count: number }> {
-		return new ArrayQuerySource(this.directSource.countBy(keySelector))
+		return new MemQuerySource(this.directSource.countBy(keySelector))
 	}
 	async toDictionary<Key, Element = Entry>(
 		keySelector: (entry: Entry) => Key,
@@ -1192,10 +1387,10 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 		return this.toArray()
 	}
 	cast<Output>(fn: (entry: Entry) => Output): QuerySource<Output> {
-		return new ArrayQuerySource(this.directSource.cast(fn))
+		return new MemQuerySource(this.directSource.cast(fn))
 	}
 	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): QuerySource<Output> {
-		return new ArrayQuerySource(this.directSource.ofType(guard))
+		return new MemQuerySource(this.directSource.ofType(guard))
 	}
 	average(selector?: (entry: Entry) => number): Promise<number> {
 		return this.avg(selector)
@@ -1228,35 +1423,72 @@ export class ArrayQuerySource<Entry> implements QuerySource<Entry> {
 		return Promise.resolve(this.directSource.aggregate(s, f, r))
 	}
 }
+/** Read-only in-memory source brand: `TRoot` may be any non-string `Iterable`. */
+export type RoMemSource<Entry, TRoot extends Iterable<Entry> = Iterable<Entry>> = DirectQuerySource<Entry> & {
+	readonly rootRef: TRoot
+}
+/** Read-write in-memory source brand: `TRoot` is a mutable container (`Entry[]`, `Set<Entry>`). */
+export type RwMemSource<Entry, TRoot extends Iterable<Entry> = Entry[] | Set<Entry>> = DirectQuerySource<Entry> & {
+	readonly rootRef: TRoot
+}
+/**
+ * Root brand alias for the in-memory sync pipeline, letting CUD later
+ * discriminate r-o (`RoMemSource`) vs r-w (`RwMemSource`) roots without
+ * touching the pipeline today. Both are `DirectQuerySource` at runtime.
+ */
+export type MemSyncQuerySource<Entry, TRoot extends Iterable<Entry> = Iterable<Entry>> =
+	DirectQuerySource<Entry> & { readonly rootRef: TRoot }
 export class ArrayQueryProvider implements QueryProvider {
-	from<Entry>(source: Entry[]): QuerySource<Entry> {
-		return ArrayQuerySource.from<Entry>(source)
+	private static readonly shared: ArrayQueryProvider = new ArrayQueryProvider()
+	/** The process-wide in-memory provider (stateless — all queries are per-root pipelines). */
+	static instance(): ArrayQueryProvider {
+		return ArrayQueryProvider.shared
+	}
+	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+		return MemQuerySource.from<Entry>(source)
 	}
 	range(start: number, count: number): QuerySource<number> {
-		if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
-			throw new Error(
-				`range(start, count) requires integers with count >= 0, got ${start}, ${count}`
-			)
-		return ArrayQuerySource.from(Array.from({ length: count }, (_, i) => start + i))
+		return range(start, count)
 	}
 	repeat<T>(value: T, count: number): QuerySource<T> {
-		if (!Number.isInteger(count) || count < 0)
-			throw new Error(`repeat(value, count) requires count >= 0, got ${count}`)
-		return ArrayQuerySource.from(Array.from({ length: count }, () => value))
+		return repeat(value, count)
 	}
 	empty<T>(): QuerySource<T> {
-		return ArrayQuerySource.from<T>([])
+		return empty<T>()
 	}
 }
-export function from<Entry>(source: Entry[]): QuerySource<Entry> {
-	return new ArrayQueryProvider().from(source)
+export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+	return ArrayQueryProvider.instance().from(source)
+}
+function rangeIterable(start: number, count: number): Iterable<number> {
+	return {
+		*[Symbol.iterator](): Generator<number, void, void> {
+			for (let i = 0; i < count; i++) yield start + i
+		},
+	}
+}
+function repeatIterable<T>(value: T, count: number): Iterable<T> {
+	return {
+		*[Symbol.iterator](): Generator<T, void, void> {
+			for (let i = 0; i < count; i++) yield value
+		},
+	}
+}
+const emptyIterable: Iterable<never> = {
+	*[Symbol.iterator](): Generator<never, void, void> {},
 }
 export function range(start: number, count: number): QuerySource<number> {
-	return new ArrayQueryProvider().range(start, count)
+	if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
+		throw new Error(
+			`range(start, count) requires integers with count >= 0, got ${start}, ${count}`
+		)
+	return MemQuerySource.from(rangeIterable(start, count))
 }
 export function repeat<T>(value: T, count: number): QuerySource<T> {
-	return new ArrayQueryProvider().repeat(value, count)
+	if (!Number.isInteger(count) || count < 0)
+		throw new Error(`repeat(value, count) requires count >= 0, got ${count}`)
+	return MemQuerySource.from(repeatIterable(value, count))
 }
 export function empty<T>(): QuerySource<T> {
-	return new ArrayQueryProvider().empty<T>()
+	return MemQuerySource.from<T>(emptyIterable as IterableRoot<T>)
 }

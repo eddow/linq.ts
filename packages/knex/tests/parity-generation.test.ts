@@ -14,6 +14,25 @@ describe('query-language-parity: selectMany/groupJoin/generation/aggregates', ()
 		expect(await provider.empty<number>().toArray()).to.deep.equal([])
 		expect(await coreRange(1, 10).skip(2).take(3).toArray()).to.deep.equal([3, 4, 5])
 	})
+	it('generation roots are single DB-side statements (recursive CTE / 1=0)', async () => {
+		clearQueries()
+		expect(
+			await provider.range(1, 10).skip(2).take(3).toArray()
+		).to.deep.equal([3, 4, 5])
+		expect(executedQueries).to.have.length(1)
+		const rangeSql = executedQueries[0].sql.toLowerCase()
+		expect(rangeSql).to.contain('with recursive')
+		expect(rangeSql).to.contain('union all')
+		expect(rangeSql).to.contain('limit')
+		clearQueries()
+		expect(await provider.repeat('x', 2).toArray()).to.deep.equal(['x', 'x'])
+		expect(executedQueries).to.have.length(1)
+		expect(executedQueries[0].sql.toLowerCase()).to.contain('with recursive')
+		clearQueries()
+		expect(await provider.empty<number>().toArray()).to.deep.equal([])
+		expect(executedQueries).to.have.length(1)
+		expect(executedQueries[0].sql).to.contain('1 = 0')
+	})
 	it('selectMany over in-memory nesting rejects on Knex, flattens on Array', async () => {
 		let err: unknown = null
 		try {

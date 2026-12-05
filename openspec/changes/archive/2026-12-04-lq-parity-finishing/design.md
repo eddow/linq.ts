@@ -6,7 +6,7 @@ See proposal.md (Why). Archived `2026-12-04-lq-comprehension-dsl` shipped
 `packages/lq` (parser/desugar/plugin/grammars, 182 tests green) and the
 `packages/lq-ls` scaffold. Its parity audit (reported at archive time) listed
 the P0/P1 C# gaps, the `import()` sites (`packages/knex/src/index.ts`
-`stableKey`/`ArraySubQuerySource` lazy loads; test-only `await import` in
+`stableKey`/`DirectQuerySource` lazy loads; test-only `await import` in
 `lq-v1.test.ts`/`lq-plugin-grammars.test.ts`), and the npm-vs-editor packaging
 correction — all decided here.
 
@@ -44,7 +44,7 @@ error, not silent mis-compile); Tree-sitter beyond scaffolding.
    `materialize with toArray() first` style. `ascending`/3-key coverage added
    alongside (cheap, same files).
 6. **Static imports via hoisting.** `stableKey` → top-level static import from
-   `@linq.ts/core/provide`; `ArraySubQuerySource` → static type import + runtime
+   `@linq.ts/core/provide`; `DirectQuerySource` → static type import + runtime
    check through an already-imported symbol (no cycle: `knex` already depends on
    `core`). Test files: replace `await import('../src/parser')` with static
    imports; `node:fs` boundary test keeps a static `node:fs` import (bundler-safe

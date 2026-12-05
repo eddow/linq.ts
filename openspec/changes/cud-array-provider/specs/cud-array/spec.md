@@ -8,7 +8,7 @@ In-memory CUD over live `Entry[]` refs: Example/Predicate selection, Updater/Ups
 
 ### Requirement: Root-only Array tables with live backing ref
 
-The system SHALL provide `ArrayDatabase.from(tableName)` returning an `ArrayTableSource` whose `handle` is the live `Entry[]`, whose `db` is the owning database, and whose `where()/select()/join()/…` return plain `ArrayQuerySource` — never another `TableSource`.
+The system SHALL provide `ArrayDatabase.from(tableName)` returning an `ArrayTableSource` whose `handle` is the live `Entry[]`, whose `db` is the owning database, and whose `where()/select()/join()/…` return plain `MemQuerySource` — never another `TableSource`.
 
 #### Scenario: Root returns table, chains return queries
 - **WHEN** calling `db.from('users')` then `.where(u => u.age > 18).select(u => u.name)`
