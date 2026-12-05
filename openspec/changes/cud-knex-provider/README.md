@@ -1,3 +1,3 @@
 # cud-knex-provider
 
-Implement CUD TableSource for Knex provider
+Implement the current CUD executor contract for the Knex provider.

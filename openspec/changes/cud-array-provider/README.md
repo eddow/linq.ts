@@ -1,3 +1,3 @@
 # cud-array-provider
 
-Implement CUD TableSource for Array provider
+Implement the current CUD executor contract for the Array provider.

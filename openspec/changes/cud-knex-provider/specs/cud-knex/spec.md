@@ -1,55 +1,43 @@
-# Spec Delta: `cud-knex` — SQL-backed CUD tables
-
-## Purpose
-
-SQL CUD over Knex: Example-to-`where` and Predicate-to-`whereRaw` selection, read-modify-write for function Updaters, dialect-aware `returning`, and trx-backed edit sessions. Mirrors the `cud-array` test matrix on sqlite.
+# Spec Delta: cud-knex
 
 ## ADDED Requirements
 
-### Requirement: Root-only Knex tables with connection handle
+### Requirement: Writable Knex root
 
-The system SHALL provide `KnexDatabase.from(tableName)` returning a `KnexTableSource` whose `handle` is `{ knex, tableName }`, whose `db` is the owning database, and whose query chains return plain `KnexQuerySource`.
+The Knex provider SHALL expose a root implementing `WriteTarget<Entry>` with `owner` equal to its CUD executor and a handle identifying its table and connection. Derived queries SHALL be ordinary `QuerySource` values.
 
-#### Scenario: Root vs chain
-- **WHEN** calling `db.from('users')` then `.where(u => u.age > 18)`
-- **THEN** the first value exposes `.insert/.update/.delete/.upsert` with `handle = { knex, tableName: 'users' }`; the chained value is a plain query source.
+#### Scenario: Ownership
+- **WHEN** an executor receives a target owned by another CUD executor
+- **THEN** `ACud` rejects the command before issuing a write.
 
-### Requirement: Example compiles to parameterized where, Predicate reuses the compiler
+### Requirement: SQL command execution
 
-The system SHALL compile Example selections to `where` object form (keys with `undefined` skipped, `null` ⇒ `whereNull`), and Predicate selections via `parsePredicate` + `toKnexWhere` — the exact compiler `where()` uses. `assertSelectionAllowed` guards `{}` identically to Array.
+The provider SHALL execute `insert`, `update`, `delete`, and `upsert` through `doExecute`. `execute` SHALL return an affected count. `executeReturning` SHALL return affected rows, with insert and update post-images and delete pre-images. Unsupported dialects SHALL reject row-returning requests before mutation unless correct transactional emulation exists.
 
-#### Scenario: Example null and undefined
-- **WHEN** updating `set={…}` with `sel={ name: undefined, dept: null }`
-- **THEN** SQL is `… where "dept" is null …` with no binding for `name`.
+#### Scenario: Count and rows
+- **WHEN** a command updates three sqlite rows
+- **THEN** `execute` returns `3` and an equivalent `executeReturning` call returns the three updated rows.
 
-#### Scenario: Predicate parity with where()
-- **WHEN** deleting with `u => u.age >= 18 && u.dept === 'HR'`
-- **THEN** the generated `whereRaw` text/bindings equal `db.from('users').where(samePredicate).toSQL()`.
+### Requirement: Match and patch translation
 
-### Requirement: Insert, update, delete via query builder
+Partial matches SHALL omit undefined fields, use SQL IS NULL for null, and parameterize other values. Predicate matches SHALL use the existing Knex query predicate compiler. Function patches SHALL compute a partial update from each matched current row. A provider SHALL reject unsupported expressions or rows it cannot safely identify before mutation.
 
-The system SHALL implement `doInsert` as `insert(items)` (array or single), `doUpdate` as `where(selection).update(patch)` where object Updaters pass through and function Updaters run read-modify-write (select matched PKs/rows → per-row `fn(row)` → update by identity), and `doDelete` as `where(selection).delete()`. Counts come from the driver; `returning: true` uses `.returning('*')` on pg/sqlite and documents the MySQL fallback.
+#### Scenario: Computed update
+- **WHEN** `match` is `child => child.age > 10` and `patch` is `child => ({ gifts: child.gifts + 1 })`
+- **THEN** each matching row is updated once within the selected connection or transaction.
 
-#### Scenario: Update count and returning on sqlite
-- **WHEN** updating 3 HR rows on sqlite with `{ returning: true }`
-- **THEN** it resolves the 3 post-update rows; default mode resolves `3`.
+### Requirement: Cardinality and upsert
 
-#### Scenario: Function updater is read-modify-write in trx scope
-- **WHEN** updating with `cur => ({ score: cur.score + 1 })`
-- **THEN** the provider selects the matched rows on the same connection/trx, applies one update per row, and never interpolates the closure into SQL.
+The provider SHALL reject update or delete with `expected: 'one'` when zero or multiple rows match before writing. Empty update/delete partial matches SHALL follow `assertWriteAllowed`. Upsert SHALL use the explicit `insert` row on a miss and `patch` on a hit.
 
-### Requirement: Upsert as update-or-insert inside one connection
+#### Scenario: Upsert miss
+- **WHEN** no row matches `{ id: 9 }` and the command supplies `insert: { id: 9, name: 'n' }`
+- **THEN** the supplied row is inserted and the affected count is one.
 
-The system SHALL implement `doUpsert` as: select matching rows on the same connection/trx; if any, apply update semantics; else build the insert row (object `data` merged over defined Example fields, or `data(undefined)` result — must be a full row) and insert it. Concurrent races resolve as last-writer-wins (no `ON CONFLICT` in v1; documented).
+### Requirement: Knex transactions
 
-#### Scenario: Upsert miss seeds from Example
-- **WHEN** upserting `sel={id:9}, data={name:'n'}` with no row 9
-- **THEN** one row `{id:9, name:'n'}` is inserted and the result is `1`.
+`beginTransaction()` SHALL return a `Transaction` sharing the parent CUD owner and using a Knex transaction for its writes. Commit SHALL persist writes, rollback SHALL discard them, and a completed transaction SHALL reject further commands.
 
-### Requirement: forceUnique, allowFullTable, and trx sessions
-
-The system SHALL enforce `forceUnique` from the affected count (select-count before write or driver count after — one extra `count(*)` at most), reject `{}` without `allowFullTable` before touching SQL, and scope every verb to the session trx when inside `createTransaction()` (`commit → trx.commit`, `rollback → trx.rollback`).
-
-#### Scenario: Session rollback undoes writes
-- **WHEN** inserting inside `const s = await db.createTransaction()` then `await s.rollback()`
-- **THEN** the table is unchanged; with `commit()` the row persists.
+#### Scenario: Rollback
+- **WHEN** a transaction inserts a row then rolls back
+- **THEN** the table retains its prior contents.

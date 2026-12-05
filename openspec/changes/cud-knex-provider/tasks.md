@@ -1,24 +1,17 @@
 # Tasks: CUD Knex provider
 
-## 1. Shared `cud.ts` fixes (same as Array 1.1–1.4 — implement once)
+## Implementation
 
-- [ ] 1.1 Callable `Database.from` signature; `KnexDatabase.from(tableName: string): TableSource<Entry>`.
-- [ ] 1.2 Central `forceUnique` enforcement consumed by Knex `doX` (return count or rows; base class validates).
-- [ ] 1.3 Example `undefined`-skip / `null`-`whereNull` lowering consistent with `matchesExample` semantics.
-- [ ] 1.4 `handle = { knex, tableName }` convention documented; views have none.
+- [ ] Add a Knex `WriteTarget<Entry>` root with `owner`, table/connection handle, and ordinary query chaining.
+- [ ] Add a Knex `ACud` executor implementing `doExecute(target, command, result)` for all four command kinds.
+- [ ] Lower partial matches and predicates to parameterized SQL using the existing query compiler.
+- [ ] Implement partial and function patches with scoped reads and writes where needed; enforce `expected: 'one'` before mutation.
+- [ ] Implement count and row-returning modes, including delete pre-image rows and a defined behavior for unsupported dialects.
+- [ ] Implement `TransactionalCUD.beginTransaction()` and a Knex `Transaction` sharing the parent owner, with lifecycle guards.
+- [ ] Export the provider entry points.
 
-## 2. Knex provider implementation (`packages/knex/src/cud.ts`)
+## Verification
 
-- [ ] 2.1 `KnexDatabase extends ADatabase` (`from`, `createTransaction()` → `knex.transaction()`).
-- [ ] 2.2 `KnexTableSource extends ATableSource` (chains return plain `KnexQuerySource`).
-- [ ] 2.3 `doInsert` (single/array, `returning` via `.returning('*')` + post-process; MySQL fallback documented).
-- [ ] 2.4 `doUpdate/doDelete` (Example object-where + Predicate `toKnexWhere`; function Updater read-modify-write on same trx).
-- [ ] 2.5 `doUpsert` (select-then-write, Example-seeded insert merge, last-writer-wins documented).
-- [ ] 2.6 `KnexEditSession` (`commit`/`rollback` over trx; verbs scoped to trx).
-- [ ] 2.7 Re-export from `packages/knex/src/index.ts`.
-
-## 3. Tests and validation
-
-- [ ] 3.1 New `packages/knex/tests/cud-knex.test.ts` (sqlite): mirror of `cud-array.test.ts` scenario names — selection parity (Example null/undefined, Predicate SQL == `where().toSQL()`), count+returning, upsert seed merge, forceUnique, session commit/rollback, cross-db rejection.
-- [ ] 3.2 Dialect notes: pg best-effort, MySQL `returning` fallback assertion (throws or second-select — one behavior, documented).
-- [ ] 3.3 Run `pnpm --filter @linq.ts/knex test` + `tsc --noEmit`; fix regressions.
+- [ ] Test sqlite command behavior, SQL predicate parity, count and rows, callback updates, upsert, ownership, cardinality, and commit/rollback.
+- [ ] Document and verify the chosen behavior for dialects without reliable row returning.
+- [ ] Run Knex tests and typecheck.

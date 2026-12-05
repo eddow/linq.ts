@@ -1,28 +1,17 @@
-# Proposal: CUD Knex provider (`cud-knex-provider`)
+# Proposal: CUD Knex provider
 
 ## Why
 
-Same core gap as `cud-array-provider`, other side: `packages/knex/src/index.ts` (`KnexQuerySource`) is read-only. Without a Knex `Database`/`TableSource`, the `cud.ts` contract has no SQL backend — `t.update/t.delete/t.upsert` with Example or Predicate selections never reach `whereRaw`, function Updaters never lower, and `returning`/`allowFullTable`/`forceUnique`/transactions have no dialect behavior.
+The Knex query provider has no write implementation for the current `WriteTarget` and `WriteCommand` contract.
 
 ## What Changes
 
-- New `KnexDatabase extends ADatabase` holding the `Knex` connection + `from(tableName)`; `handle = { knex, tableName }`.
-- New `KnexTableSource extends ATableSource` (root-only; query chaining returns plain `KnexQuerySource`).
-- `doInsert/doUpdate/doDelete/doUpsert` via Knex query builder: Example ⇒ `where` object form (`null → IS NULL`, `undefined` keys skipped); Predicate ⇒ `parsePredicate` + `toKnexWhere` (same compiler as `where()`); function Updater/Upserter ⇒ read-modify-write inside the same connection/trx (arbitrary closures are not compilable — never `eval` them to SQL).
-- `returning` via `.returning('*')` on pg/sqlite, documented fallback (second `select` or explicit error) on dialects without support (MySQL).
-- `KnexEditSession extends AEditSession` over `trx`: `commit → trx.commit`, `rollback → trx.rollback`; all verbs run on the trx handle.
-- Parity tests `packages/knex/tests/cud-knex.test.ts` (sqlite) mirroring `cud-array.test.ts`.
-
-## Capabilities
-
-### New Capabilities
-- `cud-knex`: SQL-backed CUD tables, Example-to-`where` + Predicate-to-`whereRaw` selection, read-modify-write for function updaters, dialect-aware `returning`, trx-backed sessions.
-
-### Modified Capabilities
-- None (additive; `toKnexWhere/toKnexExpr` reuse, no compiler change).
+- Add a Knex writable root implementing `WriteTarget<Entry>` with a connection/table handle and normal query behavior.
+- Add a Knex `ACud` executor implementing `doExecute(target, command, result)` for insert, update, delete, and upsert. `execute` returns a count and `executeReturning` returns rows.
+- Compile partial matches to parameterized SQL and predicates through the query provider's existing predicate compiler. Handle function patches with scoped read/modify/write operations.
+- Implement `TransactionalCUD.beginTransaction()` using Knex transactions whose executor shares the parent owner.
+- Test sqlite behavior and document dialect-specific row-returning support.
 
 ## Impact
 
-- Code: `packages/knex/src/cud.ts` (new) + `index.ts` re-export, `packages/core/src/cud.ts` shared fixes (same three as Array: callable `from`, `forceUnique`, `matchesExample` — Knex uses the *semantics*, compiled to SQL, not the JS helper directly).
-- NOT breaking: read path and expression compiler untouched.
-- Dialect risk: `returning` + `IS NULL` + trx behavior verified on sqlite first, pg best-effort; MySQL divergence documented, not papered over.
+Implementation belongs in the Knex provider and its exports. `cud.ts` needs changes only if an actual implementation gap is found. Direct table methods and `from(tableName)` are outside the current CUD contract.

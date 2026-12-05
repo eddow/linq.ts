@@ -1,220 +1,99 @@
-import { AQuerySource, type QuerySource } from './query'
+import type { QuerySource } from './query'
 
-export type Predicate<Entry> = (item: Entry) => boolean
-export type Example<Entry> = Partial<Entry> // undefined=ignore, null=IS NULL, {} needs allowFullTable:true
-export type Selection<Entry> = Example<Entry> | Predicate<Entry>
-export type Updater<Entry> = Partial<Entry> | ((cur: Entry) => Partial<Entry>)
-export type Upserter<Entry> =
-	| Entry
-	| Partial<Entry>
-	| ((cur: Entry | undefined) => Entry | Partial<Entry>)
-
-export interface WriteOpts {
-	/** required when Selection is {} */
-	allowFullTable?: boolean
-	/** throws if more than one row affected or none */
-	forceUnique?: boolean
-}
-
-// Root only. where()/select()/join()/etc. return plain QuerySource/SyncQuerySource.
-export interface TableSource<Entry extends object> extends QuerySource<Entry> {
-	readonly db: CUD
-	/** Opaque root handle. Array: live Entry[] ref. Knex: { knex, tableName }. Views have none. */
+/** A root that the provider can write to. Derived queries remain read-only. */
+export interface WriteTarget<Entry extends object> extends QuerySource<Entry> {
+	readonly owner: CUD
 	readonly handle: unknown
-	/** Sugar: delegates to this.db.insert(this, ...) */
-	insert(items: Entry | Entry[], o?: { returning?: false }): Promise<number>
-	insert(items: Entry | Entry[], o: { returning: true }): Promise<Entry[]>
-	/** Sugar: delegates to this.db.update(this, ...) */
-	update(sel: Selection<Entry>, set: Updater<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	update(sel: Selection<Entry>, set: Updater<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
-	/** Sugar: delegates to this.db.delete(this, ...) */
-	delete(sel: Selection<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	delete(sel: Selection<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
-	/** Sugar: delegates to this.db.upsert(this, ...) */
-	upsert(sel: Selection<Entry>, data: Upserter<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	upsert(sel: Selection<Entry>, data: Upserter<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
 }
 
+export type CudSource<Entry extends object> = WriteTarget<Entry>
+
+/** Object fields are matched with AND. A predicate can express computed conditions. */
+export type Match<Entry> = Partial<Entry> | ((entry: Entry) => boolean)
+/** Object fields are written directly. A function computes a patch from each current row. */
+export type Patch<Entry> = Partial<Entry> | ((current: Entry) => Partial<Entry>)
+
+export type WriteCommand<Entry extends object> =
+	| { readonly kind: 'insert'; readonly rows: readonly Entry[] }
+	| { readonly kind: 'update'; readonly match: Match<Entry>; readonly patch: Patch<Entry>; readonly expected?: 'one'; readonly allowFullTable?: boolean }
+	| { readonly kind: 'delete'; readonly match: Match<Entry>; readonly expected?: 'one'; readonly allowFullTable?: boolean }
+	| { readonly kind: 'upsert'; readonly match: Match<Entry>; readonly insert: Entry; readonly patch: Patch<Entry> }
+
+/** Provider write executor. Engines build commands and expose their own public API. */
 export interface CUD {
-	insert<Entry extends object>(
-		t: TableSource<Entry>,
-		items: Entry | Entry[],
-		o?: { returning?: false }
+	/** Shared by this executor and transactions bound to it. */
+	readonly owner: CUD
+	execute<Entry extends object>(
+		target: WriteTarget<Entry>,
+		command: WriteCommand<NoInfer<Entry>>,
 	): Promise<number>
-	insert<Entry extends object>(
-		t: TableSource<Entry>,
-		items: Entry | Entry[],
-		o: { returning: true }
-	): Promise<Entry[]>
-
-	update<Entry extends object>(
-		t: TableSource<Entry>,
-		sel: Selection<Entry>,
-		set: Updater<Entry>,
-		o?: WriteOpts & { returning?: false }
-	): Promise<number>
-	update<Entry extends object>(
-		t: TableSource<Entry>,
-		sel: Selection<Entry>,
-		set: Updater<Entry>,
-		o: WriteOpts & { returning: true }
-	): Promise<Entry[]>
-
-	delete<Entry extends object>(
-		t: TableSource<Entry>,
-		sel: Selection<Entry>,
-		o?: WriteOpts & { returning?: false }
-	): Promise<number>
-	delete<Entry extends object>(
-		t: TableSource<Entry>,
-		sel: Selection<Entry>,
-		o: WriteOpts & { returning: true }
-	): Promise<Entry[]>
-
-	upsert<Entry extends object>(
-		t: TableSource<Entry>,
-		sel: Selection<Entry>,
-		data: Upserter<Entry>,
-		o?: WriteOpts & { returning?: false }
-	): Promise<number>
-	upsert<Entry extends object>(
-		t: TableSource<Entry>,
-		sel: Selection<Entry>,
-		data: Upserter<Entry>,
-		o: WriteOpts & { returning: true }
-	): Promise<Entry[]>
+	executeReturning<Entry extends object>(
+		target: WriteTarget<Entry>,
+		command: WriteCommand<NoInfer<Entry>>,
+	): Promise<readonly Entry[]>
 }
 
-// The editor. Array provider holds the store object, Knex holds the connection.
-export interface Database extends CUD {
-	from<Entry extends object>(root: never): TableSource<Entry>
-	// later, no change to the 4 verbs:
-	createTransaction(): Promise<EditSession>
-}
-export interface EditSession extends CUD {
+export interface Transaction extends CUD {
 	commit(): Promise<void>
-	rollback(): Promise<void> // Array: discard staged copy; Knex: trx.rollback
+	rollback(): Promise<void>
 }
 
-/** Central Example vs Predicate discriminator for providers. */
-export function isExample<Entry>(sel: Selection<Entry>): sel is Example<Entry> {
-	return typeof sel !== 'function'
+export interface TransactionalCUD extends CUD {
+	beginTransaction(): Promise<Transaction>
 }
 
-/** Central {} guard: empty Example matches everything. */
-export function assertSelectionAllowed(sel: Selection<unknown>, o?: WriteOpts): void {
-	if (isExample(sel) && Object.keys(sel).length === 0 && !o?.allowFullTable) {
-		throw new Error('Empty example matches the whole table: pass { allowFullTable: true } to confirm.')
+/** Shared validation for engines and providers before a write is performed. */
+export function assertWriteAllowed<Entry extends object>(command: WriteCommand<Entry>): void {
+	if (command.kind !== 'update' && command.kind !== 'delete') return
+	if (typeof command.match === 'function') return
+	const supplied = Object.values(command.match).some(value => value !== undefined)
+	if (!supplied && !command.allowFullTable) {
+		throw new Error('Empty match selects the whole table: pass { allowFullTable: true } to confirm.')
 	}
 }
-/**
- * Table-side sugar implemented once: every TableSource delegates to its own db.
- * Providers extend this instead of AQuerySource directly, so lib/db handles
- * (users, orders, ...) get t.insert/t.update/t.delete/t.upsert for free.
- *//*
-export abstract class ATableSource<Entry extends object>
-	extends AQuerySource<Entry>
-	implements TableSource<Entry>
-{
-	abstract readonly db: Database
-	abstract readonly handle: unknown
 
-	insert(items: Entry | Entry[], o?: { returning?: false }): Promise<number>
-	insert(items: Entry | Entry[], o: { returning: true }): Promise<Entry[]>
-	insert(items: Entry | Entry[], o?: { returning?: boolean }): Promise<number | Entry[]> {
-		return (this.db as CUD).insert(this, items, o as { returning: true })
-	}
-
-	update(sel: Selection<Entry>, set: Updater<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	update(sel: Selection<Entry>, set: Updater<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
-	update(sel: Selection<Entry>, set: Updater<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]> {
-		return (this.db as CUD).update(this, sel, set, o as WriteOpts & { returning: true })
-	}
-
-	delete(sel: Selection<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	delete(sel: Selection<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
-	delete(sel: Selection<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]> {
-		return (this.db as CUD).delete(this, sel, o as WriteOpts & { returning: true })
-	}
-
-	upsert(sel: Selection<Entry>, data: Upserter<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	upsert(sel: Selection<Entry>, data: Upserter<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
-	upsert(sel: Selection<Entry>, data: Upserter<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]> {
-		return (this.db as CUD).upsert(this, sel, data, o as WriteOpts & { returning: true })
-	}
-}*/
-
-
-/**
- * Editor-side guard implemented once: every CUD entry checks ownership
- * (t.db === this).
- * Providers implement doInsert/doUpdate/doDelete/doUpsert only.
- */
+/** Optional provider base for ownership and command validation. */
 export abstract class ACud implements CUD {
-	protected abstract check<Entry extends object>(t: TableSource<Entry>): void
+	/**
+	 * databases: get() => this
+	 * transactions: constructor(readonly owner)
+	 */
+	abstract readonly owner: CUD
 
-	insert<Entry extends object>(t: TableSource<Entry>, items: Entry | Entry[], o?: { returning?: false }): Promise<number>
-	insert<Entry extends object>(t: TableSource<Entry>, items: Entry | Entry[], o: { returning: true }): Promise<Entry[]>
-	insert<Entry extends object>(t: TableSource<Entry>, items: Entry | Entry[], o?: { returning?: boolean }): Promise<number | Entry[]> {
-		this.check(t)
-		return this.doInsert(t, items, o)
+	async execute<Entry extends object>(
+		target: WriteTarget<Entry>,
+		command: WriteCommand<NoInfer<Entry>>,
+	): Promise<number> {
+		this.check(target, command)
+		return this.doExecute(target, command, 'count')
 	}
-	protected abstract doInsert<Entry extends object>(t: TableSource<Entry>, items: Entry | Entry[], o?: { returning?: boolean }): Promise<number | Entry[]>
 
-	update<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, set: Updater<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	update<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, set: Updater<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
-	update<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, set: Updater<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]> {
-		this.check(t)
-		assertSelectionAllowed(sel, o)
-		return this.doUpdate(t, sel, set, o)
+	async executeReturning<Entry extends object>(
+		target: WriteTarget<Entry>,
+		command: WriteCommand<NoInfer<Entry>>,
+	): Promise<readonly Entry[]> {
+		this.check(target, command)
+		return this.doExecute(target, command, 'rows')
 	}
-	protected abstract doUpdate<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, set: Updater<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]>
 
-	delete<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	delete<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
-	delete<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]> {
-		this.check(t)
-		assertSelectionAllowed(sel, o)
-		return this.doDelete(t, sel, o)
+	private check<Entry extends object>(target: WriteTarget<Entry>, command: WriteCommand<Entry>): void {
+		if (target.owner !== this.owner) throw new Error('Write target belongs to another CUD executor.')
+		assertWriteAllowed(command)
 	}
-	protected abstract doDelete<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]>
 
-	upsert<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, data: Upserter<Entry>, o?: WriteOpts & { returning?: false }): Promise<number>
-	upsert<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, data: Upserter<Entry>, o: WriteOpts & { returning: true }): Promise<Entry[]>
-	upsert<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, data: Upserter<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]> {
-		this.check(t)
-		assertSelectionAllowed(sel, o)
-		return this.doUpsert(t, sel, data, o)
-	}
-	protected abstract doUpsert<Entry extends object>(t: TableSource<Entry>, sel: Selection<Entry>, data: Upserter<Entry>, o?: WriteOpts & { returning?: boolean }): Promise<number | Entry[]>
-
-}
-
-
-/**
- * Editor-side guard implemented once: every CUD entry checks ownership
- * (t.db === this).
- * Providers implement doInsert/doUpdate/doDelete/doUpsert only.
- */
-export abstract class ADatabase extends ACud implements Database {
-	abstract from<Entry extends object>(root: never): TableSource<Entry>
-
-	protected check<Entry extends object>(t: TableSource<Entry>): void {
-		if (t.db !== this) {
-			throw new Error('Table belongs to another Database than this.')
-		}
-	}
-	abstract createTransaction(): Promise<EditSession>
-}
-
-
-export abstract class AEditSession extends ACud implements EditSession {
-	abstract readonly db: ADatabase
-	protected check<Entry extends object>(t: TableSource<Entry>): void {
-		if (t.db !== this.db) {
-			throw new Error('Table belongs to another Database than this EditSession.')
-		}
-	}
-	abstract commit(): Promise<void>
-	abstract rollback(): Promise<void>
+	protected abstract doExecute<Entry extends object>(
+		target: WriteTarget<Entry>,
+		command: WriteCommand<Entry>,
+		result: 'count',
+	): Promise<number>
+	protected abstract doExecute<Entry extends object>(
+		target: WriteTarget<Entry>,
+		command: WriteCommand<Entry>,
+		result: 'rows',
+	): Promise<readonly Entry[]>
+	protected abstract doExecute<Entry extends object>(
+		target: WriteTarget<Entry>,
+		command: WriteCommand<Entry>,
+		result: 'count' | 'rows',
+	): Promise<number | readonly Entry[]>
 }

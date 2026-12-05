@@ -64,6 +64,8 @@ type SameFlavor<Async extends boolean, T> = Async extends true ? QuerySource<T> 
  * `Async=true` awaits terminals; `Async=false` returns values directly.
  * Group inners stay `SyncQuerySource` in both flavours: the selector is compiled (Knex) or run inline (Array), never awaited. */
 interface QueryShape<Entry, Async extends boolean, Self> {
+	/** Type-only entry witness shared by query and writable sources. */
+	readonly entry?: Entry
 	where(predicate: (entry: Entry) => boolean): Self
 	whereIndexed(predicate: (entry: Entry, index: number) => boolean): Self
 	select<Output>(selector: (entry: Entry) => Output): SameFlavor<Async, Output>
@@ -190,6 +192,7 @@ interface QueryShape<Entry, Async extends boolean, Self> {
 		resultSelector?: (acc: Acc) => any
 	): Await<Async, any>
 }
+export type EntryOf<Source extends { readonly entry?: unknown }> = Exclude<Source['entry'], undefined>
 
 export interface QuerySource<Entry> extends QueryShape<Entry, true, QuerySource<Entry>> {
 	/** Row-by-row iteration without full buffering (cursor on remote providers). */
