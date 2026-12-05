@@ -1,3 +1,5 @@
+export * from './cud'
+export * from './direct-crud'
 export * from './index'
 export * from './lx-types'
 export * from './mem'

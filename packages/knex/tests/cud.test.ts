@@ -347,7 +347,7 @@ describe('knex-crud', () => {
 	it('unsupported merge shapes reject with zero mutation', async () => {
 		const t = target()
 		const before = await readChildrenRaw()
-		const foreign = new MemCrudProvider()
+		const foreign = MemCrudProvider.instance
 		await throwsWith(
 			() =>
 				provider.execute(t, {

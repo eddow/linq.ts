@@ -1,5 +1,6 @@
 import { expect } from 'chai'
-import { MemCrudProvider, type MemCrudSource } from '../src/mem'
+import type { CUD } from '../src/cud'
+import { MemCrudProvider, MemCrudSource, type MemHandle } from '../src/mem'
 import { MemQuerySource } from '../src/mem-linq'
 import type { QuerySource } from '../src/query'
 
@@ -22,21 +23,21 @@ async function throwsWith(fn: () => Promise<unknown>, part: string): Promise<voi
 }
 
 function setup() {
-	const cud = new MemCrudProvider()
+	const cud = MemCrudProvider.instance
 	const rows: Child[] = [
 		{ id: 1, name: 'a', age: 11, gifts: 1, dept: 'HR' },
 		{ id: 2, name: 'b', age: 9, gifts: 2, dept: null },
 		{ id: 3, name: 'c', age: 12, gifts: 3, dept: 'HR' },
 	]
-	const t = cud.table(rows)
+	const t = cud.from(rows)
 	return { cud, rows, t }
 }
 
 describe('mem-crud', () => {
 	it('writes and queries a Set backing store, including staged transactions', async () => {
-		const cud = new MemCrudProvider()
+		const cud = MemCrudProvider.instance
 		const rows = new Set<Child>([{ id: 1, name: 'a', age: 11, gifts: 1 }])
-		const target = cud.table(rows)
+		const target = cud.from(rows)
 		expect(
 			await cud.execute(target, { kind: 'insert', rows: [{ id: 2, name: 'b', age: 9, gifts: 2 }] })
 		).to.equal(1)
@@ -62,9 +63,9 @@ describe('mem-crud', () => {
 	})
 
 	it('rejects cross-owner targets', async () => {
-		const a = new MemCrudProvider()
-		const b = new MemCrudProvider()
-		const tb = b.table<Child>([])
+		const a = MemCrudProvider.instance
+		const foreignOwner = {} as CUD<MemHandle>
+		const tb = new MemCrudSource<Child>([], foreignOwner)
 		await throwsWith(
 			() => a.execute(tb, { kind: 'insert', rows: [{ id: 1, name: 'x', age: 1, gifts: 0 }] }),
 			'another CUD executor'

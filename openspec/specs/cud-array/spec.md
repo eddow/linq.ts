@@ -2,9 +2,21 @@
 
 ## Purpose
 
-Provides in-memory queries and writes over arrays and sets, with staged transactions for object entries.
+Provides in-memory queries and writes over arrays and sets, with staged transactions for object entries, plus a provider-agnostic mixin that exposes the same writes as direct root methods.
 
 ## Requirements
+
+### Requirement: Direct write mixin
+
+`directCrud(provider)` SHALL return a stable (identity-memoized) provider view whose writable `from()` roots additionally expose `DirectWrites<Entry>` (`insert` / `update` / `delete` / `upsert` / `mergeFrom`, each with a `*Returning` variant), delegating to the provider's `execute` / `executeReturning` with the root as target. Read-only roots SHALL be returned unwrapped. `DirectProvider` SHALL preserve the wrapped provider's assignability contract: concrete class wrappers MUST use `interface extends`, not `Omit`, so protected `ACud` members are kept.
+
+#### Scenario: Direct methods delegate
+- **WHEN** calling `table.update(match, patch)` on a wrapped writable root
+- **THEN** the underlying executor receives `execute(target, { kind: 'update', match, patch })` with the same target identity.
+
+#### Scenario: Read-only roots stay plain
+- **WHEN** `from()` returns a derived view or a primitive/generator root
+- **THEN** the root exposes no `DirectWrites` methods (`'update' in root` is false).
 
 ### Requirement: Writable memory root
 
@@ -20,7 +32,7 @@ The memory provider SHALL expose `MemCrudSource<Entry>` as a root implementing `
 
 ### Requirement: Memory command execution
 
-`MemCrudProvider` SHALL implement `QueryProvider` and `TransactionalCUD`. It SHALL allow querying primitive entries through `from()` and creating writable roots for object entries through `table()`. The provider SHALL execute `insert`, `update`, `delete`, and `upsert` commands through `doExecute`. `execute` SHALL return the affected count. `executeReturning` SHALL return independent row snapshots. Insert and update return resulting rows; delete returns removed rows.
+`MemCrudProvider` SHALL implement `QueryProvider` and `TransactionalCUD`. It SHALL allow querying primitive entries through `from()` and creating writable roots for object entries through the `from()` object-collection overload. The provider SHALL execute `insert`, `update`, `delete`, and `upsert` commands through `doExecute`. `execute` SHALL return the affected count. `executeReturning` SHALL return independent row snapshots. Insert and update return resulting rows; delete returns removed rows.
 
 #### Scenario: Update from current value
 - **WHEN** `match` is `child => child.age > 10` and `patch` is `child => ({ gifts: child.gifts + 1 })`

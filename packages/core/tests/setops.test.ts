@@ -228,7 +228,7 @@ describe('set operations + windows', () => {
 		expect(await rp.toArray()).to.deep.equal(['x', 'x'])
 		expect(await rp.toArray()).to.deep.equal(['x', 'x'])
 		expect(await empty<number>().toArray()).to.deep.equal([])
-		expect(MemCrudProvider.instance()).to.equal(MemCrudProvider.instance())
+		expect(MemCrudProvider.instance).to.equal(MemCrudProvider.instance)
 		const oneShot = from(genOf([1, 2, 3]))
 		expect(await oneShot.toArray()).to.deep.equal([1, 2, 3])
 		expect(await oneShot.toArray()).to.deep.equal([])

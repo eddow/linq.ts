@@ -13,12 +13,12 @@ interface Agg {
 }
 
 function setup() {
-	const cud = new MemCrudProvider()
+	const cud = MemCrudProvider.instance
 	const rows: Row[] = [
 		{ id: 1, name: 'a', gifts: 1 },
 		{ id: 2, name: 'b', gifts: 2 },
 	]
-	const t = cud.table(rows)
+	const t = cud.from(rows)
 	return { cud, rows, t }
 }
 
@@ -144,13 +144,13 @@ describe('mem mergeFrom', () => {
 		describe('mem mergeFrom atomicity + sets + transactions', () => {
 			it('throwing actions leave backing collections unchanged', async () => {
 				for (const backing of ['array', 'set'] as const) {
-					const cud = new MemCrudProvider()
+					const cud = MemCrudProvider.instance
 					const base: Row[] = [
 						{ id: 1, name: 'a', gifts: 1 },
 						{ id: 2, name: 'b', gifts: 2 },
 					]
 					const rows = backing === 'set' ? new Set<Row>(base) : [...base]
-					const t = cud.table(rows)
+					const t = cud.from(rows)
 					try {
 						await cud.execute(t, {
 							kind: 'mergeFrom',
@@ -173,12 +173,12 @@ describe('mem mergeFrom', () => {
 			})
 
 			it('set targets merge with the same semantics', async () => {
-				const cud = new MemCrudProvider()
+				const cud = MemCrudProvider.instance
 				const rows = new Set<Row>([
 					{ id: 1, name: 'a', gifts: 1 },
 					{ id: 2, name: 'b', gifts: 2 },
 				])
-				const t = cud.table(rows)
+				const t = cud.from(rows)
 				const out = await cud.executeReturning(t, {
 					kind: 'mergeFrom',
 					source: cud.from([
@@ -195,12 +195,12 @@ describe('mem mergeFrom', () => {
 			})
 
 			it('transactions: stage, commit, rollback, staged sources, self-source', async () => {
-				const cud = new MemCrudProvider()
+				const cud = MemCrudProvider.instance
 				const rows: Row[] = [
 					{ id: 1, name: 'a', gifts: 1 },
 					{ id: 2, name: 'b', gifts: 2 },
 				]
-				const t = cud.table(rows)
+				const t = cud.from(rows)
 				const trx = await cud.beginTransaction()
 				await trx.execute(t, {
 					kind: 'mergeFrom',
@@ -237,7 +237,7 @@ describe('mem mergeFrom', () => {
 				expect(rows.find((r) => r.id === 5)!.gifts).to.equal(55)
 
 				const rows4: Row[] = [{ id: 1, name: 'a', gifts: 1 }]
-				const t4 = cud.table(rows4)
+				const t4 = cud.from(rows4)
 				const before = await cud.execute(t4, {
 					kind: 'mergeFrom',
 					source: t4.where((r) => r.id === 1),
@@ -253,7 +253,7 @@ describe('mem mergeFrom', () => {
 			{ id: 1, name: 'a', gifts: 1 },
 			{ id: 1, name: 'a2', gifts: 2 },
 		]
-		const t2 = cud.table(rows2)
+		const t2 = cud.from(rows2)
 		try {
 			await cud.execute(t2, {
 				kind: 'mergeFrom',

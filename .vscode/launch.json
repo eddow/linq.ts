@@ -10,6 +10,7 @@
 			"name": "Debug Mocha Tests",
 			"program": "${workspaceFolder}/node_modules/mocha/bin/mocha.js",
 			"args": ["-r", "ts-node/register", "packages/core/tests/**/*.test.ts"],
+			"runtimeArgs": ["--env-file-if-exists=${workspaceFolder}/.env"],
 			"autoAttachChildProcesses": true,
 			"skipFiles": ["<node_internals>/**"]
 		},

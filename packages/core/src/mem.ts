@@ -8,6 +8,7 @@ import type {
 	WriteTarget,
 } from './cud'
 import { ACud } from './cud'
+import { type DirectWrites, directCrud } from './direct-crud'
 import {
 	DirectQuerySource,
 	empty,
@@ -348,6 +349,25 @@ async function runSetMerge<Target extends object, Source>(
  * `runDirect` dispatches to the array or Set runner based on which one this is.
  */
 export type MemHandle<Entry extends object = object> = Entry[] | Set<Entry>
+/**
+ * Runtime probe for a writable object collection: a live `Array`/`Set` whose
+ * every row is a non-null object. Empty collections count as writable — with
+ * no rows the writable vs read-only distinction is unobservable, and the
+ * extra runtime capability on a primitive-typed empty root is safe (the type
+ * still hides `DirectWrites`). Early-exits on the first primitive row instead
+ * of copying the collection (`Array.from(...).every(...)` would be O(n) alloc).
+ */
+function isObjectCollection(source: unknown): source is MemHandle<object> {
+	if (Array.isArray(source)) {
+		for (const row of source) if (typeof row !== 'object' || row === null) return false
+		return true
+	}
+	if (source instanceof Set) {
+		for (const row of source) if (typeof row !== 'object' || row === null) return false
+		return true
+	}
+	return false
+}
 /** Dispatch to the array or Set runner based on the backing collection. */
 function runDirect<Target extends object, Source>(
 	target: MemHandle<Target>,
@@ -363,7 +383,7 @@ function runDirect<Target extends object, Source>(
  *
  * @example
  * ```ts
- * const target = provider.table(rows)
+ * const target = provider.from(rows)
  * await provider.execute(target, { kind: 'insert', rows: [{ id: 1 }] })
  * ```
  */
@@ -382,13 +402,13 @@ export class MemCrudSource<Entry extends object>
 }
 
 /**
- * In-memory write executor. `owner` is itself; `table(rows)` wraps a live
+ * In-memory write executor. `owner` is itself; `from(rows)` wraps a live
  * array/`Set` in a `MemCrudSource` without copying.
  *
  * @example
  * ```ts
- * const provider = MemCrudProvider.instance()
- * const target = provider.table(rows)
+ * const provider = MemCrudProvider.instance
+ * const target = provider.from(rows)
  * await provider.execute(target, { kind: 'update', match: { id: 1 }, patch: { age: 26 } })
  * ```
  */
@@ -396,11 +416,19 @@ export class MemCrudProvider
 	extends ACud<MemHandle>
 	implements QueryProvider, TransactionalCUD<MemHandle>
 {
-	private static readonly shared = new MemCrudProvider()
-	static instance(): MemCrudProvider {
-		return MemCrudProvider.shared
+	private constructor() {
+		super()
 	}
+	private static readonly shared = new MemCrudProvider()
+	static get instance(): DirectMemCrudProvider {
+		return directCrud(MemCrudProvider.shared) as unknown as DirectMemCrudProvider
+	}
+	from<Entry extends object>(source: MemHandle<Entry>): MemCrudSource<Entry>
+	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
 	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+		if (isObjectCollection(source)) {
+			return new MemCrudSource(source as MemHandle<object>, this) as unknown as QuerySource<Entry>
+		}
 		return MemQuerySource.from(source, this.owner)
 	}
 	range(start: number, count: number): QuerySource<number> {
@@ -414,9 +442,6 @@ export class MemCrudProvider
 	}
 	get owner(): CUD<MemHandle> {
 		return this
-	}
-	table<Entry extends object>(rows: MemHandle<Entry>): MemCrudSource<Entry> {
-		return new MemCrudSource<Entry>(rows, this)
 	}
 	beginTransaction(): Promise<MemTransaction> {
 		return Promise.resolve(new MemTransaction(this))
@@ -441,8 +466,29 @@ export class MemCrudProvider
 	}
 }
 
+/** Shared memory provider whose mutable object roots expose direct writes.
+ *
+ * An `interface extends` (not `Omit`) so protected `ACud` members are kept and
+ * the wrapped singleton stays assignable to `MemCrudProvider`.
+ */
+export interface DirectMemCrudProvider extends MemCrudProvider {
+	from<Entry extends object>(source: MemHandle<Entry>): MemCrudSource<Entry> & DirectWrites<Entry>
+	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
+}
+
+/** Use the shared provider for mutable object collections and query other iterables. */
+export function from<Entry extends object>(
+	source: MemHandle<Entry>
+): MemCrudSource<Entry> & DirectWrites<Entry>
+export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
+export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+	return MemCrudProvider.instance.from(source)
+}
+
+const sharedMemProvider = MemCrudProvider.instance
+
 // Share provenance between provider factories and free `from()` roots.
-setDefaultMemOwner(MemCrudProvider.instance())
+setDefaultMemOwner(sharedMemProvider)
 
 /**
  * Staged in-memory transaction sharing the parent owner; commit swaps copies in place.
@@ -466,13 +512,13 @@ export class MemTransaction extends ACud<MemHandle> implements Transaction<MemHa
 	get owner(): CUD<MemHandle> {
 		return this.parent.owner
 	}
-/**
- * Query the transaction's staged view of a writable root.
- *
- * @param target - writable root owned by this transaction's parent
- * @returns `QuerySource` over the staged copy (live rows untouched until `commit()`)
- * @throws when the transaction is settled, or the target belongs to another executor
- */
+	/**
+	 * Query the transaction's staged view of a writable root.
+	 *
+	 * @param target - writable root owned by this transaction's parent
+	 * @returns `QuerySource` over the staged copy (live rows untouched until `commit()`)
+	 * @throws when the transaction is settled, or the target belongs to another executor
+	 */
 	query<Entry extends object>(target: WriteTarget<Entry, MemHandle>): QuerySource<Entry> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if (target.owner !== this.owner)

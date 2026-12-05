@@ -1,6 +1,6 @@
 {
 	"loader": "tsx",
-	"node-option": ["import=tsx"],
+	"node-option": ["import=tsx", "env-file-if-exists=.env"],
 	"extension": ["ts"],
 	"spec": ["packages/**/tests/**/*.test.ts", "apps/**/tests/**/*.test.ts"],
 	"require": ["tsx"],

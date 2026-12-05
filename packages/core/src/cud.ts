@@ -2,7 +2,7 @@ import type { QuerySource } from './query'
 
 /**
  * A root the provider can write to. Derived queries remain read-only — only the
- * root returned by `table()` / `MemCrudProvider.table()` carries the `handle`.
+ * mutable root returned by a provider's `from()` carries the `handle`.
  */
 export interface WriteTarget<Entry extends object, Handle = unknown> extends QuerySource<Entry> {
 	readonly handle: Handle

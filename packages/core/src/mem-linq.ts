@@ -1275,7 +1275,9 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		keySelector: (entry: Entry) => Key,
 		elementSelector?: (entry: Entry) => Element
 	): Promise<Map<Key, Element>> {
-		return Promise.resolve(buildDictionary(this.directSource.toArray(), keySelector, elementSelector))
+		return Promise.resolve(
+			buildDictionary(this.directSource.toArray(), keySelector, elementSelector)
+		)
 	}
 	async toLookup<Key, Element = Entry>(
 		keySelector: (entry: Entry) => Key,
@@ -1354,7 +1356,7 @@ export type RoMemSource<
  * @example
  * ```ts
  * declare const rows: User[]
- * const src: RwMemSource<User, User[]> = provider.table(rows).syncSource
+ * const src: RwMemSource<User, User[]> = provider.from(rows).syncSource
  * ```
  */
 export type RwMemSource<

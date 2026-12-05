@@ -199,8 +199,11 @@ describe('knex-merge compile', () => {
 
 /**
  * PostgreSQL integration for SQL-native `mergeFrom` (grouped update + mixed
- * insert/update). Skips unless `PG_CONNECTION_STRING` points at a PostgreSQL
- * 15+ server with the `pg` driver installed (e.g. in CI with a pg service).
+ * insert/update). Reads `PG_CONNECTION_STRING` from the environment — `mocha`
+ * loads the repo-root `.env` via Node's `--env-file-if-exists` (see
+ * `.mocharc.json`; real env vars win, so CI can inject its own).
+ * Skips when unset or when no PostgreSQL 15+ server is reachable / the `pg` driver is not
+ * installed (e.g. in CI without a pg service).
  */
 describe('knex-merge pg', () => {
 	let db: Knex | null = null

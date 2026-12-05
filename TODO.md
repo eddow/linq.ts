@@ -8,3 +8,4 @@
 - indexDB
 - google sheets
 - lq cud?
+- entities crud-engine
