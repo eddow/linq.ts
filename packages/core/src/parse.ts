@@ -3,6 +3,20 @@ import { type AnalyzedObject, DbObject, type DbValue, DbVariable } from './lx-ty
 import { parseExpression, parseLambdaBody, toDbValue } from './nodes'
 import type { SyncQuerySource } from './query'
 
+/**
+ * Compile an object-literal selector to its IR: `parseObject(u => ({ a: u.age }))`.
+ *
+ * Accepts arrow and `function` forms. Only own enumerable `Property` entries are
+ * kept — spread elements and methods are skipped (unsupported in SQL projections).
+ *
+ * @param selector - `(entry) => ({ … })` object-literal lambda
+ * @returns `DbObject` IR with one `DbValue` per property
+ * @throws when the source is not a function, or the body is not an object literal
+ * @example
+ * ```ts
+ * parseObject((u: User) => ({ name: u.name })) // DbObject { name: DbVariable }
+ * ```
+ */
 export function parseObject<Entry, Output>(selector: (entry: Entry) => Output): DbObject<Output> {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -36,6 +50,17 @@ export function parseObject<Entry, Output>(selector: (entry: Entry) => Output): 
 	return new DbObject<Output>(properties as AnalyzedObject<Output>)
 }
 
+/**
+ * Compile a boolean predicate to its IR: `parsePredicate(u => u.age > 21)`.
+ *
+ * Accepts arrow and `function` forms, expression and block bodies (block bodies use
+ * the first `return` / expression statement). Closures over free identifiers are
+ * rejected — only lambda-parameter properties compile (inline values as literals).
+ *
+ * @param predicate - `(entry) => boolean` lambda
+ * @returns `DbValue` IR for the predicate
+ * @throws when the source is not a function, or references unsupported syntax
+ */
 export function parsePredicate<Entry>(predicate: (entry: Entry) => boolean): DbValue {
 	const source = predicate.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -68,9 +93,9 @@ export function parsePredicate<Entry>(predicate: (entry: Entry) => boolean): DbV
 }
 
 /**
- * Scope a lambda parameter to a join side: `parseValue(u => u.dept, 'outer')`
- * compiles `u.dept` to `__outer.dept` so the engine can qualify it with the
- * outer table alias. Unscoped (default) behavior is unchanged.
+ * Which join side a key selector is scoped to: `'outer'` compiles `u.dept` to
+ * `__outer.dept`, `'inner'` to `__inner.dept`, so the engine can qualify each side
+ * with its table alias. Unscoped (`undefined`) behavior is unchanged.
  */
 export type ParseScope = 'outer' | 'inner'
 
@@ -78,6 +103,17 @@ function scopeSentinel(scope: ParseScope): DbVariable {
 	return new DbVariable(scope === 'outer' ? '__outer' : '__inner', {})
 }
 
+/**
+ * Compile a key/column selector to its IR: `parseValue(u => u.dept)`.
+ *
+ * Accepts expression and block bodies. Pass `scope` for join keys so the column is
+ * qualified with its side (`'outer'` → `__outer.dept`).
+ *
+ * @param selector - `(entry) => value` lambda
+ * @param scope - optional join side to qualify the column with
+ * @returns `DbValue` IR for the selector
+ * @throws when the source is not a function, or the body has no return value
+ */
 export function parseValue<Entry, Output>(
 	selector: (entry: Entry) => Output,
 	scope?: ParseScope
@@ -120,6 +156,15 @@ export function parseValue<Entry, Output>(
 	return toDbValue(parseExpression(body as Expression, variableMap), {})
 }
 
+/**
+ * Compile a two-parameter join projection: `parseJoinResult((o, i) => ({ … }))`.
+ * The outer param maps to `__outer.*`, the inner to `__inner.*` so the engine can
+ * qualify each column with its table alias.
+ *
+ * @param result - `(outer, inner | null) => object` projection (inner is `null` on left-join miss)
+ * @returns `DbObject` IR with scope-qualified columns
+ * @throws when params are not exactly two identifiers, or the body is not an object literal
+ */
 export function parseJoinResult<Outer, Inner, Result>(
 	result: (outer: Outer, inner: Inner | null) => Result
 ): DbObject<Result> {
@@ -189,6 +234,15 @@ export function parseJoinResult<Outer, Inner, Result>(
 	return new DbObject<Result>(properties as AnalyzedObject<Result>)
 }
 
+/**
+ * Compile a group projection: `parseGroupResult((key, entries) => ({ … }))`.
+ * The key param maps to the `__key` sentinel, `entries` to the `__items` aggregate
+ * sentinel (captured in `nodes.ts` as `__count`/`__sum`/… with `where` filters).
+ *
+ * @param resultSelector - `(key, entries) => object` projection
+ * @returns `DbObject` IR with key refs + aggregate sentinels
+ * @throws when params are not exactly two identifiers, or the body is not an object literal
+ */
 export function parseGroupResult<Entry, Key, Result>(
 	resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result
 ): DbObject<Result> {
@@ -247,6 +301,15 @@ export function parseGroupResult<Entry, Key, Result>(
 	return new DbObject<Result>(properties as AnalyzedObject<Result>)
 }
 
+/**
+ * Compile a group-join projection: `parseGroupJoinResult((o, g) => ({ … }))`.
+ * The outer param maps to `__outer.*`, the group param to the `__items` sentinel
+ * (aggregates only — `g.count()`, `g.sum(…)`).
+ *
+ * @param result - `(outer, group) => object` projection
+ * @returns `DbObject` IR with scope-qualified outer columns + group aggregates
+ * @throws when params are not exactly two identifiers, or the body is not an object literal
+ */
 export function parseGroupJoinResult<Outer, Inner, Result>(
 	result: (outer: Outer, group: SyncQuerySource<Inner>) => Result
 ): DbObject<Result> {
@@ -299,7 +362,14 @@ export function parseGroupJoinResult<Outer, Inner, Result>(
 	return new DbObject<Result>(properties as AnalyzedObject<Result>)
 }
 
-/** Parse a scalar (non-object) selector: `u => u.age + 1` or `u => ({...})` leaves. */
+/**
+ * Compile a scalar (non-object) selector: `parseScalarLambda(u => u.age + 1)`.
+ * Object-literal bodies stay leaves here — object shapes go through `parseObject`.
+ *
+ * @param selector - `(entry) => scalar` lambda
+ * @returns `DbValue` IR for the scalar expression
+ * @throws when the source is not a function, or the body has no return value
+ */
 export function parseScalarLambda<Entry, Output>(selector: (entry: Entry) => Output): DbValue {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -323,6 +393,15 @@ export function parseScalarLambda<Entry, Output>(selector: (entry: Entry) => Out
 	return toDbValue(parseExpression(expr, variableMap), {})
 }
 
+/**
+ * Parse an `orderBy`/`selectIndexed`-style lambda taking one or two params:
+ * `(entry) => …` or `(entry, index) => …`.
+ *
+ * @param arg - raw function AST node (arrow or `function` expression)
+ * @param what - selector name used in error messages, e.g. `'orderBy'`
+ * @returns parameter names plus the lambda body expression
+ * @throws when `arg` is not a 1–2 identifier-parameter function
+ */
 export function parseUpToTwoParams(arg: any, what: string): { params: string[]; body: Expression } {
 	if (arg?.type !== 'ArrowFunctionExpression' && arg?.type !== 'FunctionExpression')
 		throw new Error(`Unsupported call: '${what}' takes a (entry[, index]) => ... selector`)

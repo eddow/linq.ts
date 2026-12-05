@@ -1,6 +1,9 @@
 import type { LxValue } from './lx-types'
 import {
 	assertIterableRoot,
+	buildDictionary,
+	buildHashSet,
+	buildLookup,
 	compareBy,
 	InvalidOperationException,
 	type IterableRoot,
@@ -837,38 +840,16 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		keySelector: (entry: Entry) => Key,
 		elementSelector?: (entry: Entry) => Element
 	): Map<Key, Element> {
-		const out = new Map<Key, Element>()
-		for (const row of this.execute())
-			out.set(
-				keySelector(row),
-				(elementSelector ? elementSelector(row) : row) as unknown as Element
-			)
-		return out
+		return buildDictionary(this.execute(), keySelector, elementSelector)
 	}
 	toLookup<Key, Element = Entry>(
 		keySelector: (entry: Entry) => Key,
 		elementSelector?: (entry: Entry) => Element
 	): Map<Key, Element[]> {
-		const out = new Map<Key, Element[]>()
-		for (const row of this.execute()) {
-			const k = keySelector(row)
-			const v = (elementSelector ? elementSelector(row) : row) as unknown as Element
-			const g = out.get(k)
-			if (g) g.push(v)
-			else out.set(k, [v])
-		}
-		return out
+		return buildLookup(this.execute(), keySelector, elementSelector)
 	}
 	toHashSet(): Set<Entry> {
-		const seen = new Set<string>()
-		const out = new Set<Entry>()
-		for (const row of this.execute()) {
-			const k = stableKey(row)
-			if (seen.has(k)) continue
-			seen.add(k)
-			out.add(row)
-		}
-		return out
+		return buildHashSet(this.execute())
 	}
 	toList(): Entry[] {
 		return this.toArray()
@@ -1294,16 +1275,16 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		keySelector: (entry: Entry) => Key,
 		elementSelector?: (entry: Entry) => Element
 	): Promise<Map<Key, Element>> {
-		return Promise.resolve(this.directSource.toDictionary(keySelector, elementSelector))
+		return Promise.resolve(buildDictionary(this.directSource.toArray(), keySelector, elementSelector))
 	}
 	async toLookup<Key, Element = Entry>(
 		keySelector: (entry: Entry) => Key,
 		elementSelector?: (entry: Entry) => Element
 	): Promise<Map<Key, Element[]>> {
-		return Promise.resolve(this.directSource.toLookup(keySelector, elementSelector))
+		return Promise.resolve(buildLookup(this.directSource.toArray(), keySelector, elementSelector))
 	}
 	async toHashSet(): Promise<Set<Entry>> {
-		return Promise.resolve(this.directSource.toHashSet())
+		return Promise.resolve(buildHashSet(this.directSource.toArray()))
 	}
 	async toList(): Promise<Entry[]> {
 		return this.toArray()
@@ -1355,14 +1336,27 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		return Promise.resolve(this.directSource.aggregate(s, f, r))
 	}
 }
-/** Read-only in-memory source brand: `TRoot` may be any non-string `Iterable`. */
+/** Read-only in-memory source brand: `TRoot` may be any non-string `Iterable`.
+ *
+ * @example
+ * ```ts
+ * const src: RoMemSource<User> = from(users).syncSource
+ * ```
+ */
 export type RoMemSource<
 	Entry,
 	TRoot extends Iterable<Entry> = Iterable<Entry>,
 > = DirectQuerySource<Entry> & {
 	readonly rootRef: TRoot
 }
-/** Read-write in-memory source brand: `TRoot` is a mutable container (`Entry[]`, `Set<Entry>`). */
+/** Read-write in-memory source brand: `TRoot` is a mutable container (`Entry[]`, `Set<Entry>`).
+ *
+ * @example
+ * ```ts
+ * declare const rows: User[]
+ * const src: RwMemSource<User, User[]> = provider.table(rows).syncSource
+ * ```
+ */
 export type RwMemSource<
 	Entry,
 	TRoot extends Iterable<Entry> = Entry[] | Set<Entry>,
@@ -1370,6 +1364,18 @@ export type RwMemSource<
 	readonly rootRef: TRoot
 }
 
+/**
+ * Create a deferred in-memory query over any non-string iterable.
+ * Nothing runs until a terminal (`toArray()`, `count()`, …).
+ *
+ * @param source - `Array`, `Set`, generator, or `SyncQuerySource` (strings rejected)
+ * @returns lazy async-flavored `QuerySource`
+ * @throws when `source` is a string, nullish, or not iterable
+ * @example
+ * ```ts
+ * const rows = await from(users).where((u) => u.age > 25).toArray()
+ * ```
+ */
 export function from<Entry>(source: IterableRoot<Entry>): MemQuerySource<Entry> {
 	return MemQuerySource.from(source)
 }
@@ -1390,16 +1396,53 @@ function repeatIterable<T>(value: T, count: number): Iterable<T> {
 const emptyIterable: Iterable<never> = {
 	*[Symbol.iterator](): Generator<never, void, void> {},
 }
+/**
+ * Deferred integer sequence: `range(5, 3)` yields `5, 6, 7`.
+ *
+ * @param start - first value
+ * @param count - how many values (`>= 0`)
+ * @param owner - provider provenance token (defaults to the shared memory owner)
+ * @returns lazy `QuerySource<number>`
+ * @throws when `start`/`count` are not integers or `count < 0`
+ * @example
+ * ```ts
+ * range(1, 3).toArray() // [1, 2, 3]
+ * ```
+ */
 export function range(start: number, count: number, owner?: object): QuerySource<number> {
 	if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
 		throw new Error(`range(start, count) requires integers with count >= 0, got ${start}, ${count}`)
 	return MemQuerySource.from(rangeIterable(start, count), owner)
 }
+/**
+ * Deferred constant repetition: `repeat('a', 2)` yields `'a', 'a'`.
+ *
+ * @param value - value to repeat
+ * @param count - how many times (`>= 0`)
+ * @param owner - provider provenance token (defaults to the shared memory owner)
+ * @returns lazy `QuerySource<T>`
+ * @throws when `count` is not an integer `>= 0`
+ * @example
+ * ```ts
+ * repeat('x', 2).toArray() // ['x', 'x']
+ * ```
+ */
 export function repeat<T>(value: T, count: number, owner?: object): QuerySource<T> {
 	if (!Number.isInteger(count) || count < 0)
 		throw new Error(`repeat(value, count) requires count >= 0, got ${count}`)
 	return MemQuerySource.from(repeatIterable(value, count), owner)
 }
+/**
+ * Deferred empty sequence. Terminals resolve to `[]` / `0` / throw per operator
+ * (`first` throws, `firstOrDefault` returns `null`).
+ *
+ * @param owner - provider provenance token (defaults to the shared memory owner)
+ * @returns lazy empty `QuerySource<T>`
+ * @example
+ * ```ts
+ * empty<User>().toArray() // []
+ * ```
+ */
 export function empty<T>(owner?: object): QuerySource<T> {
 	return MemQuerySource.from<T>(emptyIterable as IterableRoot<T>, owner)
 }

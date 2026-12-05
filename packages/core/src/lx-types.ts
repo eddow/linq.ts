@@ -1,20 +1,28 @@
 import { mapObject } from './utils'
 
+/** A leaf literal in the expression IR (`number`, `string`, `boolean`, `null`). */
 export type LxAtom = number | string | boolean | null
+/** A nested object in the expression IR (select shapes, group projections). */
 export type LxObject = { [key: string]: LxValue }
+/** Any value node: a leaf literal or a nested object. */
 export type LxValue = LxAtom | LxObject
+/** Inferred type tag for a `number` IR value. */
 export interface DbTypeNumber {
 	kind: 'number'
 }
+/** Inferred type tag for a `string` IR value. */
 export interface DbTypeString {
 	kind: 'string'
 }
+/** Inferred type tag for a `boolean` IR value (predicates, string checks, `isNull`, …). */
 export interface DbTypeBoolean {
 	kind: 'boolean'
 }
+/** Inferred type tag for a `null` IR value (also the fallback for unknown columns). */
 export interface DbTypeNull {
 	kind: 'null'
 }
+/** Inferred type tag for an object IR value: property name → member type. */
 export interface DbTypeObject {
 	kind: 'object'
 	properties: { [key: string]: DbType }
@@ -36,7 +44,7 @@ export abstract class DbValue {
 	abstract type: DbType
 }
 
-// TODO: finish and use type inference + checking
+/** An object shape (`select` projection, join/group result): property name → `DbValue`. */
 export class DbObject<Entry> extends DbValue {
 	constructor(public readonly properties: AnalyzedObject<Entry>) {
 		super()
@@ -49,12 +57,14 @@ export class DbObject<Entry> extends DbValue {
 	}
 }
 
+/** Thrown when `DbAtom` holds a non-`LxAtom` value or operand/result types mismatch. */
 export class TypeMismatchError extends Error {
 	constructor(actual: string, expected: string[]) {
 		super(`Type mismatch: expected ${expected.join('|')}, got ${actual}`)
 	}
 }
 
+/** A leaf literal value (`number`/`string`/`boolean`/`null`) in the expression IR. */
 export class DbAtom<Entry extends LxAtom> extends DbValue {
 	constructor(public readonly value: Entry) {
 		super()
@@ -70,6 +80,7 @@ export class DbAtom<Entry extends LxAtom> extends DbValue {
 	}
 }
 
+/** A column reference: `u.age` compiles to `DbVariable('age')` (scoped: `__outer.age`). */
 export class DbVariable extends DbValue {
 	public readonly type: DbType
 	constructor(
@@ -86,11 +97,13 @@ export class DbVariable extends DbValue {
 	}
 }
 
+/** Thrown when an operator's operand types are incompatible. */
 export class OperandsMismatchError extends Error {
 	constructor(expected: DbType[], actual: DbType[]) {
 		super(`Operands mismatch: expected ${expected.join('|')}, got ${actual}`)
 	}
 }
+/** An operator application: `DbOperator('>', [DbVariable('age'), DbAtom(21)])`. */
 export class DbOperator<Op extends string> extends DbValue {
 	public readonly operands: (DbValue | DbObject<any>)[] //Parameters<DbOperation[Op]>
 	constructor(
@@ -174,33 +187,63 @@ export class DbOperator<Op extends string> extends DbValue {
 		}
 	}
 }
+/** Property-wise IR for an object shape: each key of `Entry` maps to a `DbValue`. */
 export type AnalyzedObject<Entry> = {
 	[K in keyof Entry]: DbValue
 }
 
+/** Operator vocabularies for the expression IR (see `DbOperation` for implementations). */
 export const lxOperators = {
 	comparison: ['>', '<', '>=', '<=', '=', '!='] as const,
 	arithmetic: ['+', '-', '*', '/', '%'] as const,
 	string: ['toUpperCase', 'toLowerCase', 'startsWith', 'endsWith', 'contains'] as const,
 	booleanString: ['startsWith', 'endsWith', 'contains'] as const,
 }
+/** Comparison operator names (`=`, `!=`, `<`, `>`, `<=`, `>=`). */
 export type ComparisonOperator = (typeof lxOperators.comparison)[number]
+/** Arithmetic operator names (`+`, `-`, `*`, `/`, `%`). */
 export type ArithmeticOperator = (typeof lxOperators.arithmetic)[number]
+/** String-transform operator names (`toUpperCase`, `startsWith`, …). */
 export type StringOperator = (typeof lxOperators.string)[number]
+/** String predicates usable as booleans (`startsWith`, `endsWith`, `contains`). */
 export type BooleanStringOperator = (typeof lxOperators.booleanString)[number]
 
+/**
+ * Narrow a runtime operator string to a comparison operator.
+ *
+ * @param op - operator name, e.g. `'>'`
+ * @returns `true` when `op` is one of `lxOperators.comparison`
+ */
 export function isComparisonOperator(op: string): op is ComparisonOperator {
 	return lxOperators.comparison.includes(op as ComparisonOperator)
 }
 
+/**
+ * Narrow a runtime operator string to an arithmetic operator.
+ *
+ * @param op - operator name, e.g. `'+'`
+ * @returns `true` when `op` is one of `lxOperators.arithmetic`
+ */
 export function isArithmeticOperator(op: string): op is ArithmeticOperator {
 	return lxOperators.arithmetic.includes(op as ArithmeticOperator)
 }
 
+/**
+ * Narrow a runtime operator string to a string operator.
+ *
+ * @param op - operator name, e.g. `'startsWith'`
+ * @returns `true` when `op` is one of `lxOperators.string`
+ */
 export function isStringOperator(op: string): op is StringOperator {
 	return lxOperators.string.includes(op as StringOperator)
 }
 
+/**
+ * Narrow a runtime operator string to a boolean string predicate.
+ *
+ * @param op - operator name, e.g. `'contains'`
+ * @returns `true` when `op` is one of `lxOperators.booleanString`
+ */
 export function isBooleanStringOperator(op: string): op is BooleanStringOperator {
 	return lxOperators.booleanString.includes(op as BooleanStringOperator)
 }

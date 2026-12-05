@@ -14,6 +14,14 @@ import type { Knex } from 'knex'
 const booleanMarkers = { false: '\uEE10', true: '\uEE11' }
 const usedMarkers = { '\uEE10': false, '\uEE11': true }
 
+/**
+ * Run one composed query promise through post-processing: boolean-marker columns
+ * (`CASE … THEN <P_EE10> ELSE <P_EE11>`) map back to `true`/`false`, `_<col>_values`
+ * CSV columns collapse to arrays, and `_count` strings become numbers.
+ *
+ * @param output - promise of raw driver rows
+ * @returns rows with decoded booleans / arrays / counts
+ */
 export async function postProcessKnexQuery<Output>(output: Promise<Output[]>): Promise<Output[]> {
 	const results = await output
 	return results.map((row: Output) => {
@@ -34,12 +42,15 @@ export async function postProcessKnexQuery<Output>(output: Promise<Output[]>): P
 		return convertedRow as Output
 	})
 }
+/** Parameterized SQL fragment: `text` with `?`/`??` placeholders plus ordered `bindings`. */
 export interface SqlExpr {
 	text: string
 	bindings: string[] | number[] | (string | number | boolean | null)[] | any[]
 }
 
-/** Table aliases available when compiling inside a join projection/keys. */
+/** Table aliases available when compiling inside a join projection/keys.
+ * `__outer.col` resolves against `outerAlias`, `__inner.col` against `innerAlias`.
+ */
 export interface KnexScope {
 	outerAlias: string
 	innerAlias: string
@@ -91,6 +102,16 @@ function booleanCase(cond: SqlExpr): SqlExpr {
 /**
  * Total translation of a `DbValue` AST to parameterized SQL.
  * Identifiers → `??`, values → `?`. Never interpolates a value.
+ *
+ * @param node - IR to compile (`DbVariable` column, `DbAtom` literal, `DbOperator` op, `DbObject` select shape)
+ * @param whereMode - `true` inside `WHERE`: boolean string predicates stay bare conditions, otherwise wrapped in marker `CASE`
+ * @param scope - join aliases resolving `__outer.*` / `__inner.*`
+ * @returns parameterized SQL fragment
+ * @throws on bare `__outer`/`__inner` (use `__outer.<col>`), `DbObject` in scalar position, or unsupported operators
+ * @example
+ * ```ts
+ * toSQL(provider.from<User>('users').where((u) => u.age > 21).take(1))
+ * ```
  */
 export function toKnexExpr(
 	node: DbValue | DbObject<any>,
@@ -356,6 +377,16 @@ function likePattern(op: string, search: unknown): string {
  *  round-trips to true/false through `postProcessKnexQuery`. In WHERE
  *  position the bare condition is used instead (see `whereMode`). */
 
+/**
+ * Lower a boolean predicate to a Knex `whereRaw` clause (bare condition, no marker `CASE`).
+ *
+ * @param predicate - parsed `where` IR
+ * @returns mutator applying the `WHERE` to a `Knex.QueryBuilder`
+ * @example
+ * ```ts
+ * cloneWith(toKnexWhere(parsePredicate((u) => u.age > 21)))
+ * ```
+ */
 export function toKnexWhere(predicate: DbValue): (query: any) => any {
 	return (query) => {
 		const expr = toKnexExpr(predicate, true)
@@ -367,6 +398,14 @@ function isBooleanExpr(node: DbValue): boolean {
 	return node.type.kind === 'boolean'
 }
 
+/**
+ * Lower a projection to a Knex `select`: object shapes become one raw per key
+ * (boolean expressions wrapped in the marker `CASE` so sqlite `0/1` decodes back
+ * to `true/false`); scalar selectors project a single column.
+ *
+ * @param selector - parsed `select` IR (`DbObject` shape or scalar `DbValue`)
+ * @returns mutator replacing the builder's projection
+ */
 export function toKnexSelect(selector: DbValue | DbObject<any>): (query: any) => any {
 	return (query) => {
 		if (selector instanceof DbObject) {
@@ -386,6 +425,13 @@ export function toKnexSelect(selector: DbValue | DbObject<any>): (query: any) =>
 	}
 }
 
+/**
+ * Lower one field's ordering to `orderByRaw`. Object selectors order by every value.
+ *
+ * @param selector - parsed `orderBy` IR (`DbObject` values or scalar `DbValue`)
+ * @param direction - `'asc'` or `'desc'`
+ * @returns mutator appending the `ORDER BY` to a `Knex.QueryBuilder`
+ */
 export function toKnexOrderBy(
 	selector: DbValue | DbObject<any>,
 	direction: 'asc' | 'desc'
@@ -411,6 +457,13 @@ export interface KnexOrdering {
 	direction: 'asc' | 'desc'
 }
 
+/**
+ * Lower the full chained ordering to Knex. Clears the builder's existing `order`
+ * state first — the chain is the full truth.
+ *
+ * @param orders - one entry per `orderBy`/`thenBy` in chain order
+ * @returns mutator resetting + reapplying `ORDER BY` on a `Knex.QueryBuilder`
+ */
 export function toKnexOrderChain(orders: KnexOrdering[]): (query: any) => any {
 	return (query) => {
 		// A previous orderBy on the cloned builder may already exist; the
@@ -425,7 +478,11 @@ export function toKnexOrderChain(orders: KnexOrdering[]): (query: any) => any {
 	}
 }
 
-/** Aliased inner table for the next join (`__j0`, `__j1`, …). */
+/** Aliased inner table for the next join (`__j0`, `__j1`, …).
+ *
+ * @param joinCount - joins already emitted on this query
+ * @returns fresh alias disjoint from subquery aliases (`__sqN`)
+ */
 export function nextJoinAlias(joinCount: number): string {
 	return `__j${joinCount}`
 }
@@ -738,7 +795,15 @@ export function toKnexGroupBy<_Input, _Key, Result extends object>(
 	}
 }
 
-/** Lower one group-aggregate sentinel (`__count/sum/avg/min/max`) to SQL. */
+/**
+ * Lower one group-aggregate sentinel (`__count`/`__sum`/`__avg`/`__min`/`__max`,
+ * incl. `entries.where(…)` filters as `aggFilters`) to SQL with its output alias.
+ *
+ * @param value - aggregate `DbOperator` IR
+ * @param alias - output column name
+ * @returns aliased aggregate SQL (`… as ??`), or `null` when `operator` is not an aggregate
+ * @throws when the arity is wrong (e.g. arg-less `__sum`)
+ */
 export function lowerGroupAggregate(value: DbOperator<string>, alias: string): SqlExpr | null {
 	const op = value.operator
 	const sqlAgg: Record<string, string> = {
@@ -840,7 +905,11 @@ function rebuildOperator(op: string, parts: SqlExpr[]): SqlExpr {
 	}
 }
 
-/** Scalar projection: `select(u => u.age)` returns a single column (aliased `value`). */
+/** Scalar projection: `select(u => u.age)` returns a single column (aliased `value`).
+ *
+ * @param selector - parsed scalar selector IR
+ * @returns mutator projecting exactly one column named `value`
+ */
 export function toKnexSelectScalar(selector: DbValue): (query: any) => any {
 	return (query) => {
 		const expr =
@@ -855,7 +924,15 @@ export interface KnexSetSpec {
 	right: Knex.QueryBuilder
 }
 
-/** Combine two builders with a SQL set operator (single statement). */
+/** Combine two builders with a SQL set operator (single statement).
+ *
+ * @param spec - `kind` (`union`/`unionAll`/`intersect`/`except`) plus `left`/`right` builders
+ * @returns chained builder emitting one set-op statement (order/limit branches wrapped as `select * from (<branch>)`)
+ * @example
+ * ```ts
+ * toKnexSetOp({ kind: 'union', left, right })
+ * ```
+ */
 export function toKnexSetOp(spec: KnexSetSpec): Knex.QueryBuilder {
 	const op =
 		spec.kind === 'union'

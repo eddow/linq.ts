@@ -1,15 +1,29 @@
 import type { QuerySource } from './query'
 
-/** A root that the provider can write to. Derived queries remain read-only. */
+/**
+ * A root the provider can write to. Derived queries remain read-only — only the
+ * root returned by `table()` / `MemCrudProvider.table()` carries the `handle`.
+ */
 export interface WriteTarget<Entry extends object, Handle = unknown> extends QuerySource<Entry> {
 	readonly handle: Handle
 }
 
+/** Alias of {@link WriteTarget}: a writable root for `CUD.execute`. */
 export type CudSource<Entry extends object, Handle = unknown> = WriteTarget<Entry, Handle>
 
-/** Object fields are matched with AND. A predicate can express computed conditions. */
+/**
+ * Row selector for `update`/`delete`/`upsert`.
+ *
+ * Object fields are AND-matched (`undefined` ignored, `null` matches only null,
+ * otherwise `stableKey` equality). A predicate can express computed conditions.
+ */
 export type Match<Entry> = Partial<Entry> | ((entry: Entry) => boolean)
-/** Object fields are written directly. A function computes a patch from each current row. */
+/**
+ * Row changes for `update`/`upsert`/`mergeFrom`.
+ *
+ * Object fields are written directly (`undefined` fields never overwrite). A function
+ * computes a patch from each current row (receives a clone).
+ */
 export type Patch<Entry> = Partial<Entry> | ((current: Entry) => Partial<Entry>)
 
 export type WriteCommand<Target extends object, Source = any> =
@@ -54,14 +68,37 @@ export type MergeFromCommand<Target extends object, Source> = Extract<
 	{ readonly kind: 'mergeFrom' }
 >
 
-/** Provider write executor. Engines build commands and expose their own public API. */
+/**
+ * Provider write executor. Engines build commands and expose their own public API;
+ * this is the shared `execute` / `executeReturning` contract.
+ */
 export interface CUD<Handle = unknown> {
 	/** Shared by this executor and transactions bound to it. */
 	readonly owner: CUD<Handle>
+	/**
+	 * Run a write command, returning the affected count.
+	 *
+	 * @param target - writable root (must share this executor's `owner`)
+	 * @param command - one of `insert`/`update`/`delete`/`upsert`/`mergeFrom`
+	 * @returns number of affected rows
+	 * @throws when the target belongs to another executor, or on empty-match whole-table writes without `allowFullTable`
+	 * @example
+	 * ```ts
+	 * await provider.execute(target, { kind: 'delete', match: { id: 1 } })
+	 * ```
+	 */
 	execute<Target extends object, Source = any>(
 		target: WriteTarget<Target, Handle>,
 		command: WriteCommand<NoInfer<Target>, Source>
 	): Promise<number>
+	/**
+	 * Run a write command, returning affected snapshots (clones, in source order for merges).
+	 *
+	 * @param target - writable root (must share this executor's `owner`)
+	 * @param command - one of `insert`/`update`/`delete`/`upsert`/`mergeFrom`
+	 * @returns readonly affected-row snapshots
+	 * @throws when the target belongs to another executor, or on empty-match whole-table writes without `allowFullTable`
+	 */
 	executeReturning<Target extends object, Source = any>(
 		target: WriteTarget<Target, Handle>,
 		command: WriteCommand<NoInfer<Target>, Source>
@@ -69,15 +106,42 @@ export interface CUD<Handle = unknown> {
 }
 
 export interface Transaction<Handle = unknown> extends CUD<Handle> {
+	/**
+	 * Commit staged writes. Swaps staged copies into the live collection (memory)
+	 * or commits the DB transaction.
+	 *
+	 * @throws when already committed or rolled back
+	 */
 	commit(): Promise<void>
+	/**
+	 * Discard staged writes without touching the live collection.
+	 *
+	 * @throws when already committed or rolled back
+	 */
 	rollback(): Promise<void>
 }
 
 export interface TransactionalCUD<Handle = unknown> extends CUD<Handle> {
+	/**
+	 * Start a staged transaction: `query()` reads the staged view, `execute()`
+	 * stages writes, `commit()` applies them, `rollback()` discards them.
+	 *
+	 * @returns a new transaction bound to this executor's owner
+	 */
 	beginTransaction(): Promise<Transaction<Handle>>
 }
 
-/** Shared validation for engines and providers before a write is performed. */
+/**
+ * Shared validation for engines and providers before a write is performed.
+ * Rejects whole-table `update`/`delete` (empty object match) without explicit opt-in.
+ *
+ * @param command - write command to validate (only `update`/`delete` checked)
+ * @throws when an object match supplies no defined field and `allowFullTable` is not set
+ * @example
+ * ```ts
+ * assertWriteAllowed({ kind: 'delete', match: {} }) // throws
+ * ```
+ */
 export function assertWriteAllowed<Target extends object, Source>(
 	command: WriteCommand<Target, Source>
 ): void {
@@ -94,8 +158,8 @@ export function assertWriteAllowed<Target extends object, Source>(
 /** Optional provider base for ownership and command validation. */
 export abstract class ACud<Handle = unknown> implements CUD<Handle> {
 	/**
-	 * databases: get() => this
-	 * transactions: constructor(readonly owner)
+	 * Owner token shared by this executor, its roots, and its transactions.
+	 * Databases return `this`; transactions capture the parent's owner.
 	 */
 	abstract readonly owner: CUD<Handle>
 

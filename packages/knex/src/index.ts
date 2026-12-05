@@ -3,6 +3,9 @@ import {
 	DbOperator,
 	type DbValue,
 	DbVariable,
+	buildDictionary,
+	buildHashSet,
+	buildLookup,
 	DirectQuerySource,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
@@ -107,6 +110,20 @@ function isSyncSource(other: unknown): boolean {
 	)
 }
 
+/**
+ * Deferred SQL query over one table. Every operator clones the underlying
+ * `Knex.QueryBuilder` (`cloneWith`, `composed: true`) — nothing executes until a
+ * terminal (`toArray()`, `first()`, `count()`, …). `toSQL()` / `toQueryPlan()`
+ * compile without executing; `Symbol.asyncIterator` streams via cursor.
+ *
+ * @example
+ * ```ts
+ * const q = provider.from<User>('users').where((u) => u.age > 21).take(10)
+ * q.toSQL()              // { sql, bindings } — no query executed
+ * await q.toArray()      // executes
+ * for await (const r of q) { /* cursor streaming *\/ }
+ * ```
+ */
 export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 	private state: KnexQueryState<Entry>
 	/** Provider provenance shared by this root and its derived views. */
@@ -1091,37 +1108,16 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		keySelector: (entry: Entry) => Key,
 		elementSelector?: (entry: Entry) => Element
 	): Promise<Map<Key, Element>> {
-		const rows = await this.toArray()
-		const out = new Map<Key, Element>()
-		for (const row of rows)
-			out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as Element)
-		return out
+		return buildDictionary(await this.toArray(), keySelector, elementSelector)
 	}
 	async toLookup<Key, Element = Entry>(
 		keySelector: (entry: Entry) => Key,
 		elementSelector?: (entry: Entry) => Element
 	): Promise<Map<Key, Element[]>> {
-		const rows = await this.toArray()
-		const out = new Map<Key, Element[]>()
-		for (const row of rows) {
-			const k = keySelector(row)
-			const v = (elementSelector ? elementSelector(row) : row) as Element
-			const g = out.get(k)
-			if (g) g.push(v)
-			else out.set(k, [v])
-		}
-		return out
+		return buildLookup(await this.toArray(), keySelector, elementSelector)
 	}
 	async toHashSet(): Promise<Set<Entry>> {
-		const seen = new Set<string>()
-		const out = new Set<Entry>()
-		for (const row of await this.toArray()) {
-			const k = stableKey(row)
-			if (seen.has(k)) continue
-			seen.add(k)
-			out.add(row)
-		}
-		return out
+		return buildHashSet(await this.toArray())
 	}
 	async toList(): Promise<Entry[]> {
 		return this.toArray()
@@ -1130,9 +1126,43 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		return this.state.tableName
 	}
 }
+/**
+ * Client-side rows behind the `QuerySource` shape, used when a Knex query can no
+ * longer stay a single SQL statement.
+ *
+ * Created by `KnexQuerySource.fromRowsClient()` when a set op mixes SQL with
+ * in-memory rows (`concat`/`union`/`intersect`/`except` against an `Array`), or by
+ * `defaultIfEmpty()` (needs the row count before deciding). Rows are fetched once
+ * via `fn` and cached (`rows()`); later operators run in-memory through
+ * `DirectQuerySource` (`fromSync`/`fromSyncFull` re-wrap the cached rows and apply
+ * one sync op, so chaining stays lazy).
+ *
+ * What this means for you: terminals (`toArray()`, `count()`, `first()`, …) work
+ * exactly like on `KnexQuerySource`, but no further SQL is emitted — everything
+ * from here is in-memory. Operators that need the database (`join`, `groupBy`,
+ * chained set ops, `minBy`/`maxBy`) throw `chained ops after a client-side set op
+ * …: materialize with toArray() first`.
+ *
+ * @example
+ * ```ts
+ * // Knex rows + in-memory rows: the union is computed client-side,
+ * // further where/select run in memory on the cached rows.
+ * const q = provider.from<User>('users').union(extraRows).where((u) => u.age > 21)
+ * await q.toArray()
+ * ```
+ * 
+ * @todo Cast rows in a MemQuerySource and forward calls instead of throwing - check before if we shouldn't have a global option flag about this behavior
+ */
 class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 	readonly owner: object
 	private knex: unknown
+	/**
+	 * @param knex - originating connection (kept for provenance; no SQL is emitted from here)
+	 * @param table - originating table name (informational; `voidTable()` exposes it)
+	 * @param fn - fetches the full row set once; result is cached by `rows()`
+	 * @param ord - ordering carried for provenance (filtering operators preserve it)
+	 * @param owner - provider provenance token shared with the parent query
+	 */
 	constructor(
 		knex: unknown,
 		private table: string,
@@ -1325,6 +1355,17 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 	average(s?: (entry: T) => number): Promise<number> {
 		return this.avg(s)
 	}
+	/**
+	 * Wrap already-known rows plus one in-memory op as a new client-side source.
+	 * Used by operators that stay lazy after the SQL boundary: the parent rows are
+	 * awaited, run through `f` on a throwaway `DirectQuerySource`, and the result
+	 * becomes the new cached row set.
+	 *
+	 * @param rows - parent row promise (or array) feeding the op
+	 * @param owner - provenance token carried to the new source
+	 * @param f - one sync op applied in memory (e.g. `(s) => s.where(p)`)
+	 * @returns new `KnexClientRowsQuerySource` over the op result
+	 */
 	static fromSyncFull<T>(
 		rows: Promise<T[]> | T[],
 		owner: object,
@@ -1341,6 +1382,16 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 			owner
 		)
 	}
+	/**
+	 * Chain one more in-memory op onto this source without fetching yet.
+	 * `f` runs later, against the cached rows (`await parent.rows()`), on a
+	 * throwaway `DirectQuerySource` — so `where`/`select`/`skip`/`take` after a
+	 * client-side set op stay deferred and composable.
+	 *
+	 * @param parent - source whose cached rows feed the op
+	 * @param f - one sync op applied in memory when rows are pulled
+	 * @returns new `KnexClientRowsQuerySource` chaining the op
+	 */
 	static fromSync<T>(
 		parent: KnexClientRowsQuerySource<T>,
 		f: (s: DirectQuerySource<T>) => SyncQuerySource<T> | SyncQuerySource<unknown>
@@ -1423,37 +1474,16 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 		keySelector: (entry: T) => Key,
 		elementSelector?: (entry: T) => Element
 	): Promise<Map<Key, Element>> {
-		const rows = await this.rows()
-		const out = new Map<Key, Element>()
-		for (const row of rows)
-			out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as Element)
-		return out
+		return buildDictionary(await this.rows(), keySelector, elementSelector)
 	}
 	async toLookup<Key, Element = T>(
 		keySelector: (entry: T) => Key,
 		elementSelector?: (entry: T) => Element
 	): Promise<Map<Key, Element[]>> {
-		const rows = await this.rows()
-		const out = new Map<Key, Element[]>()
-		for (const row of rows) {
-			const k = keySelector(row)
-			const v = (elementSelector ? elementSelector(row) : row) as Element
-			const g = out.get(k)
-			if (g) g.push(v)
-			else out.set(k, [v])
-		}
-		return out
+		return buildLookup(await this.rows(), keySelector, elementSelector)
 	}
 	async toHashSet(): Promise<Set<T>> {
-		const seen = new Set<string>()
-		const out = new Set<T>()
-		for (const row of await this.rows()) {
-			const k = stableKey(row)
-			if (seen.has(k)) continue
-			seen.add(k)
-			out.add(row)
-		}
-		return out
+		return buildHashSet(await this.rows())
 	}
 	async toList(): Promise<T[]> {
 		return this.rows()
@@ -1494,6 +1524,18 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 		return this.table
 	}
 }
+/**
+ * SQL provider root factory. `from(tableName)` starts a deferred `KnexQuerySource`;
+ * `range` / `repeat` / `empty` are DB-side (recursive-CTE / literal statements, no
+ * client-side arrays). One instance per `Knex` connection; its `owner` token is shared
+ * by every root and derived view.
+ *
+ * @example
+ * ```ts
+ * const provider = new KnexQueryProvider(db)
+ * await provider.from<User>('users').where((u) => u.age > 21).toArray()
+ * ```
+ */
 export class KnexQueryProvider implements QueryProvider {
 	/** Stable provenance shared by every root and derived view from this provider. */
 	readonly owner: object = {}

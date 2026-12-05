@@ -344,9 +344,10 @@ async function runSetMerge<Target extends object, Source>(
 	return affected.map(cloneRow)
 }
 
-/** Backing collection for a writable memory root: a live array or `Set`. */
+/** Backing collection for a writable memory root: a live array or `Set`.
+ * `runDirect` dispatches to the array or Set runner based on which one this is.
+ */
 export type MemHandle<Entry extends object = object> = Entry[] | Set<Entry>
-
 /** Dispatch to the array or Set runner based on the backing collection. */
 function runDirect<Target extends object, Source>(
 	target: MemHandle<Target>,
@@ -356,7 +357,16 @@ function runDirect<Target extends object, Source>(
 	return runArrayDirect(target, command)
 }
 
-/** Writable memory root with query behavior inherited directly. */
+/**
+ * Writable memory root: query behavior inherited, writes mutate the live
+ * backing collection via the owning `MemCrudProvider`.
+ *
+ * @example
+ * ```ts
+ * const target = provider.table(rows)
+ * await provider.execute(target, { kind: 'insert', rows: [{ id: 1 }] })
+ * ```
+ */
 export class MemCrudSource<Entry extends object>
 	extends MemQuerySource<Entry>
 	implements WriteTarget<Entry, MemHandle>
@@ -371,7 +381,17 @@ export class MemCrudSource<Entry extends object>
 	}
 }
 
-/** In-memory write executor. `owner` is itself; `table(rows)` wraps a live array. */
+/**
+ * In-memory write executor. `owner` is itself; `table(rows)` wraps a live
+ * array/`Set` in a `MemCrudSource` without copying.
+ *
+ * @example
+ * ```ts
+ * const provider = MemCrudProvider.instance()
+ * const target = provider.table(rows)
+ * await provider.execute(target, { kind: 'update', match: { id: 1 }, patch: { age: 26 } })
+ * ```
+ */
 export class MemCrudProvider
 	extends ACud<MemHandle>
 	implements QueryProvider, TransactionalCUD<MemHandle>
@@ -424,7 +444,19 @@ export class MemCrudProvider
 // Share provenance between provider factories and free `from()` roots.
 setDefaultMemOwner(MemCrudProvider.instance())
 
-/** Staged in-memory transaction sharing the parent owner; commit swaps copies in place. */
+/**
+ * Staged in-memory transaction sharing the parent owner; commit swaps copies in place.
+ *
+ * `query(target)` reads the staged view; `execute()` stages writes without touching
+ * the live collection until `commit()`. `rollback()` discards the staged copies.
+ *
+ * @example
+ * ```ts
+ * const tx = await provider.beginTransaction()
+ * await tx.execute(target, { kind: 'delete', match: { id: 1 } })
+ * await tx.commit() // or await tx.rollback()
+ * ```
+ */
 export class MemTransaction extends ACud<MemHandle> implements Transaction<MemHandle> {
 	private readonly staged = new Map<MemHandle, MemHandle>()
 	private settled = false
@@ -434,7 +466,13 @@ export class MemTransaction extends ACud<MemHandle> implements Transaction<MemHa
 	get owner(): CUD<MemHandle> {
 		return this.parent.owner
 	}
-	/** Query the transaction's staged view of a writable root. */
+/**
+ * Query the transaction's staged view of a writable root.
+ *
+ * @param target - writable root owned by this transaction's parent
+ * @returns `QuerySource` over the staged copy (live rows untouched until `commit()`)
+ * @throws when the transaction is settled, or the target belongs to another executor
+ */
 	query<Entry extends object>(target: WriteTarget<Entry, MemHandle>): QuerySource<Entry> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if (target.owner !== this.owner)

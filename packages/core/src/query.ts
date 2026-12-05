@@ -7,10 +7,23 @@ export type JoinKind = 'inner' | 'left'
  * Strings are `Iterable<string>` but ambiguous (chars vs a single row): `from()`
  * rejects them at runtime — `split`/`spread` first. Any other `Iterable`
  * (`Array`, `Set`, generator, `SyncQuerySource`) satisfies this.
+ *
+ * @example
+ * ```ts
+ * from([1, 2, 3]).toArray()        // ok
+ * from(new Set([1, 2])).toArray()  // ok
+ * // from("abc") — throws: split the string into rows first
+ * ```
  */
 export type IterableRoot<Entry> = Iterable<Entry> & { charAt?: never; split?: never }
 
-/** Runtime guard for {@link IterableRoot}: rejects strings, accepts other iterables. */
+/**
+ * Runtime guard for {@link IterableRoot}: rejects strings, accepts other iterables.
+ *
+ * @param source - candidate root or set-op `other` side
+ * @param op - operator name used in the thrown message (e.g. `'from'`)
+ * @throws when `source` is a string, nullish, or lacks `Symbol.iterator`
+ */
 export function assertIterableRoot<Entry>(source: Iterable<Entry>, op: string): void {
 	if (
 		typeof source === 'string' ||
@@ -31,21 +44,57 @@ export class InvalidOperationException extends Error {
 	}
 }
 
+/**
+ * Throw `InvalidOperationException` for an empty sequence.
+ *
+ * @param op - operator name in the message, e.g. `'first'`
+ * @returns never — always throws
+ * @throws {InvalidOperationException} `Sequence contains no elements (op)`
+ */
 export function throwEmpty(op: string): never {
 	throw new InvalidOperationException(`Sequence contains no elements (${op})`)
 }
+/** Throws when a single-row operator sees a second row.
+ *
+ * @param op - operator name in the message, e.g. `'single'`
+ * @returns never — always throws
+ * @throws {InvalidOperationException} `Sequence contains more than one element (op)`
+ */
 export function throwMoreThanOne(op: string): never {
 	throw new InvalidOperationException(`Sequence contains more than one element (${op})`)
 }
+/**
+ * Throw `InvalidOperationException` for an out-of-range positional access.
+ *
+ * @param index - the rejected index
+ * @returns never — always throws
+ * @throws {InvalidOperationException} `Index N is out of range (elementAt)`
+ */
 export function throwOutOfRange(index: number): never {
 	throw new InvalidOperationException(`Index ${index} is out of range (elementAt)`)
 }
+/**
+ * Validate a non-negative integer operator argument (`skip`/`take`/`elementAt`/…).
+ *
+ * @param name - operator name in the message, e.g. `'skip'`
+ * @param n - the argument to validate
+ * @throws when `n` is not a non-negative integer
+ */
 export function validateIndexArg(name: string, n: number): void {
 	if (!Number.isInteger(n) || n < 0) {
 		throw new Error(`${name}(n) requires a non-negative integer, got ${n}`)
 	}
 }
-/** JSON with sorted keys: `{b:1,a:2}` and `{a:2,b:1}` hash identically. */
+/** JSON with sorted keys: `{b:1,a:2}` and `{a:2,b:1}` hash identically.
+ * Value-equality for set ops / `distinct` / `contains` / `sequenceEqual`.
+ *
+ * @param value - any row, key, or scalar
+ * @returns canonical JSON string used as a hash key
+ * @example
+ * ```ts
+ * stableKey({ b: 1, a: 2 }) === stableKey({ a: 2, b: 1 }) // true
+ * ```
+ */
 export function stableKey(value: unknown): string {
 	if (value === null || typeof value !== 'object') {
 		return JSON.stringify(value) ?? 'undefined'
@@ -312,4 +361,83 @@ export function elementAtOrDefaultImpl<Entry>(
 /** One-shot throw-stub for provider-unsupported `QuerySource` members. */
 export function unsupported(op: string): never {
 	throw new Error(`${op} is not supported by this provider: materialize with toArray() first`)
+}
+
+/**
+ * Build a `Map` from rows, last-wins on duplicate keys.
+ * Shared by every `toDictionary` (sync + async, memory + SQL): providers only
+ * supply already-materialized `rows`, so sync/async and `execute()` vs
+ * `toArray()` vs `rows()` differences stay at the call site.
+ *
+ * @param rows - materialized rows to index
+ * @param keySelector - key per row
+ * @param elementSelector - value per row (defaults to the row itself)
+ * @returns `Map` preserving first-seen key order, last value wins
+ * @example
+ * ```ts
+ * buildDictionary([{ id: 1 }], (u) => u.id) // Map { 1 => { id: 1 } }
+ * ```
+ */
+export function buildDictionary<Entry, Key, Element = Entry>(
+	rows: Iterable<Entry>,
+	keySelector: (entry: Entry) => Key,
+	elementSelector?: (entry: Entry) => Element
+): Map<Key, Element> {
+	const out = new Map<Key, Element>()
+	for (const row of rows) {
+		out.set(keySelector(row), (elementSelector ? elementSelector(row) : row) as unknown as Element)
+	}
+	return out
+}
+
+/**
+ * Build a `Map` of key to row-group, preserving first-seen key order.
+ * Shared by every `toLookup`: providers only supply already-materialized `rows`.
+ *
+ * @param rows - materialized rows to group
+ * @param keySelector - group key per row
+ * @param elementSelector - value per row (defaults to the row itself)
+ * @returns `Map` of key to its rows in encounter order
+ * @example
+ * ```ts
+ * buildLookup(users, (u) => u.dept) // Map { 'HR' => [...], 'IT' => [...] }
+ * ```
+ */
+export function buildLookup<Entry, Key, Element = Entry>(
+	rows: Iterable<Entry>,
+	keySelector: (entry: Entry) => Key,
+	elementSelector?: (entry: Entry) => Element
+): Map<Key, Element[]> {
+	const out = new Map<Key, Element[]>()
+	for (const row of rows) {
+		const k = keySelector(row)
+		const v = (elementSelector ? elementSelector(row) : row) as unknown as Element
+		const g = out.get(k)
+		if (g) g.push(v)
+		else out.set(k, [v])
+	}
+	return out
+}
+
+/**
+ * Build a value-equality `Set` from rows (`stableKey`, not reference equality).
+ * Shared by every `toHashSet`: providers only supply already-materialized `rows`.
+ *
+ * @param rows - materialized rows to dedupe
+ * @returns `Set` of first-seen rows by value equality
+ * @example
+ * ```ts
+ * buildHashSet([{ a: 1 }, { a: 1 }]) // Set with one row
+ * ```
+ */
+export function buildHashSet<Entry>(rows: Iterable<Entry>): Set<Entry> {
+	const seen = new Set<string>()
+	const out = new Set<Entry>()
+	for (const row of rows) {
+		const k = stableKey(row)
+		if (seen.has(k)) continue
+		seen.add(k)
+		out.add(row)
+	}
+	return out
 }

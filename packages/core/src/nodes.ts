@@ -5,7 +5,9 @@ type BinaryOperator = string
 type UnaryOperator = '!' | '-' | '+'
 type TernaryOperator = '?:'
 
+/** One `entries.where(pred)` link peeled off an aggregate chain (outermost first). */
 export type AggFilter = { predicate: PredicateNode }
+/** Grouped-entries aggregation IR: `entries.count()` / `entries.sum(u => u.age)` (+ `where` filters). */
 export type AggIr = {
 	agg: '__count' | '__sum' | '__avg' | '__min' | '__max'
 	/** Selector lambda body (`count()` has none). */
@@ -40,6 +42,14 @@ type PredicateNode =
 	| { type: 'literal'; value: any }
 	| { type: 'identifier'; name: string }
 
+/**
+ * Lower a parsed predicate node to `DbValue` IR.
+ *
+ * @param node - predicate AST from `parseExpression`
+ * @param variableMap - lambda params / sentinels (`__outer`, `__inner`, `__key`, `__items`) to `DbVariable`
+ * @returns `DbValue` IR (`DbVariable` columns, `DbAtom` literals, `DbOperator` ops)
+ * @throws on free identifiers (closure locals — inline as literals) or unsupported node types
+ */
 export function toDbValue(node: PredicateNode, variableMap: Record<string, DbValue>): DbValue {
 	switch (node.type) {
 		case 'binary': {
@@ -133,6 +143,15 @@ const jsOperators: Record<string, undefined | string> = {
 	'!==': '!=',
 }
 
+/**
+ * Extract the expression body of an arrow/`function` lambda, unwrapping block
+ * bodies via their `return` statement.
+ *
+ * @param lambda - raw function AST node
+ * @param what - selector name used in error messages
+ * @returns the lambda's expression body
+ * @throws when the body has no returnable expression
+ */
 export function parseLambdaBody(lambda: any, what: string): Expression {
 	const body = lambda.body
 	if (body.type === 'BlockStatement') {
@@ -145,6 +164,14 @@ export function parseLambdaBody(lambda: any, what: string): Expression {
 	return body as Expression
 }
 
+/**
+ * Parse a single-parameter lambda: `(entry) => …` (arrow or `function` form).
+ *
+ * @param arg - raw function AST node
+ * @param what - selector name used in error messages
+ * @returns parameter name plus the lambda body expression
+ * @throws when `arg` is not a one-identifier-parameter function
+ */
 export function parseOneParamLambda(arg: any, what: string): { param: string; body: Expression } {
 	if (arg?.type !== 'ArrowFunctionExpression' && arg?.type !== 'FunctionExpression') {
 		throw new Error(`Unsupported call: '${what}' takes a single (entry) => ... selector`)
@@ -155,6 +182,17 @@ export function parseOneParamLambda(arg: any, what: string): { param: string; bo
 	return { param: arg.params[0].name, body: parseLambdaBody(arg, what) }
 }
 
+/**
+ * Parse an `acorn` expression into a `PredicateNode`: identifiers, literals,
+ * member access, binary/logical, template literals (→ `concat`), unary, ternary,
+ * calls, and group aggregates (`entries.count/sum/avg/min/max`, incl. `where` chains).
+ * `a?.b` unwraps like `.`; `==`/`===` normalize to `=` (`!=`/`!==` to `!=`).
+ *
+ * @param expr - `acorn` expression node
+ * @param variableMap - lambda params / sentinels to `DbVariable` (for member resolution)
+ * @returns parsed predicate node
+ * @throws on unsupported call shapes or expression types
+ */
 export function parseExpression(
 	expr: Expression | PrivateIdentifier,
 	variableMap: Record<string, DbValue> = {}

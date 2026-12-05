@@ -19,7 +19,11 @@ export { LqSyntaxError } from './parser'
 
 const NUL = String.fromCharCode(0)
 
-/** Interleave `strings` with NUL markers so each placeholder keeps its index. */
+/** Interleave `strings` with NUL markers so each placeholder keeps its index.
+ *
+ * @param strings - template literal raw strings
+ * @returns body with `\0{i}\0` markers where each `${...}` stood
+ */
 export function interleave(strings: TemplateStringsArray): string {
 	let body = strings[0]
 	for (let i = 1; i < strings.length; i++) {
@@ -28,7 +32,16 @@ export function interleave(strings: TemplateStringsArray): string {
 	return body
 }
 
-/** Validate-only entry used by the build plugin (no provider needed). */
+/** Validate-only entry used by the build plugin (no provider needed).
+ *
+ * Runs the full `desugar` validation pass with stub values: structural checks
+ * (single/carried `from`, `join`/`group` shape, terminal `select`) plus expression
+ * checks. Throws the same `lq: clause N (kind) …` error the runtime tag throws.
+ *
+ * @param strings - template literal raw strings
+ * @param valuesLength - how many `${...}` values the template carries
+ * @throws {LqSyntaxError} on any structural or expression error
+ */
 export function validateLqTemplate(strings: TemplateStringsArray, valuesLength: number): void {
 	const body = interleave(strings)
 	parseLqBody(body, valuesLength)

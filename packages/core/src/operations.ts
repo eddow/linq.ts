@@ -1,3 +1,16 @@
+/**
+ * Expression operator implementations shared by the in-memory runtime and the
+ * documented Knex lowering (`engine.ts` maps each key to SQL). Keys are the IR
+ * operator names (`DbOperator.operator`): comparison (`=`, `!=`, `<`, …),
+ * boolean (`&&`, `||`, `!`), arithmetic, string, math, and null/conditional
+ * (`??`, `?:`, `isNull`, `like`, …).
+ *
+ * @example
+ * ```ts
+ * DbOperation['startsWith']('Alice', 'Al') // true
+ * DbOperation['+'](1, 2)                   // 3
+ * ```
+ */
 export const DbOperation = {
 	'='<Entry extends number | string | boolean>(...ops: Entry[]): boolean {
 		return ops.every((op, i) => i === 0 || op === ops[0])

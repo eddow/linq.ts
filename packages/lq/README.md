@@ -1,0 +1,84 @@
+# @linq.ts/lq
+
+C#-parity query-comprehension DSL as a tagged template. `lq` desugars to the existing
+`where` / `select` / `orderBy` / `join` / `groupBy` method calls — no new execution path,
+both providers work unchanged.
+
+```ts
+import { lq } from '@linq.ts/lq'
+
+const rows = await lq`
+  from u in ${users}
+  where u.age > ${minAge}
+  orderby u.age descending
+  select { name: u.name, age: u.age }
+`.toArray()
+
+// joins + grouping
+const deptCounts = await lq`
+  from u in ${users}
+  join d in ${depts} on u.deptId equals d.id
+  group u by d.name into g
+  select { dept: g.key, n: g.count() }
+`.toArray()
+```
+
+## Clauses
+
+```text
+from <v> in ${src}                      // first from: exactly one ${...} placeholder
+from <v> in <outer>.<member>            // second from only: selectMany over a member
+let <name> = <expr>                     // inlined textually into later fragments
+where <predicate>                       // repeatable
+orderby <key> [ascending|descending] (, …) // one orderby; thenBy not expressible — order before group
+join <v> in ${src} on <ok> equals <ik> [into <g>]  // inner / groupJoin
+from <v> in <g>.DefaultIfEmpty([dft])   // left join (must follow its join…into)
+group <elem> by <key> [into <g>]        // terminal without into needs a select; into continues
+select <expr> [into <g>]                // terminal; into continues the query
+```
+
+`select … into` / `group … into` / `join … into` continuations rebase the scope onto the
+new range variable. One terminal `select` ends the query (no clause may follow it).
+
+## Placeholders
+
+* Sources (`in` / `join … in`) consume a placeholder **structurally** — exactly one
+  `${...}` there, which is the collection (or `QuerySource`) itself.
+* Value placeholders inside expression fragments lower to inline JSON literals
+  (number / string / boolean / `null` / `undefined` only): `where u.age > ${min}`.
+  Non-primitives there throw explicitly — pass collections via `in ${src}`.
+* The runtime tag interleaves `strings` with NUL markers (`\0{i}\0`) so each value keeps
+  its index; sources splice verbatim (re-evaluated per call — keep them pure value refs).
+
+## What lives where
+
+| File | What it does |
+|---|---|
+| `src/index.ts` | `lq` tag (`.` entry, runtime-neutral — never imports node-only code), `validateLqTemplate`, `interleave`. |
+| `src/parser.ts` | Shared lexer: clause splitter, `ParsedClause` / `ParsedQuery`, `LqSyntaxError(clauseIndex, clauseKind, fragment, message)`. Placeholder-aware (`\0{i}\0` markers); string/template literals masked so scanning never splits inside them. |
+| `src/desugar.ts` | Validation + execution: `desugar(body, values)` → `DesugarPlan.run()`, structural `analyzeStructure` (provider/value-free), `emitMethodCalls` (method-chain emission). Errors are `lq: clause N (kind) …: \`fragment\``. |
+| `src/plugin.ts` | `./plugin` build plugin (node-only): `findLqTemplates`, `validateSource` / `validateSourceWithRanges` (fail builds with runtime-identical diagnostics), `compileBody` / `compileSource` (emit `from(…).where(…).select(…)` for analyzable templates, else fall back to the runtime tag), `lqPlugin({ mode: 'validate-only' \| 'compile', tag })`. |
+| `src/grammar-def.ts` | Single source of truth: `GRAMMAR_DEF` (clauses / contextual / directions / expressions), `LQ_VERSION`. Add a keyword here, regenerate artifacts. |
+| `src/grammars.ts` | `./grammars` pure builders: `expressionRules()` (ordered tokenizer: strings → placeholders → calls → keywords → members → constants → numbers → operators → punctuation), `getTextMateGrammar()` / `getMonarchDef()` / `getTreeSitterRules()`. |
+| `src/keywords.ts` | Granular keyword re-exports (`CLAUSE_KEYWORDS`, `JOIN_SUB_KEYWORDS`, `GROUP_SUB_KEYWORDS`, `ORDER_DIRECTIONS`, `INTO_KEYWORD`, `DEFAULT_IF_EMPTY`, `V2_ONLY_CLAUSES`). |
+
+Expression language: the `linq` JS-compatible fragment surface (`acorn` `ecmaVersion: 2020`):
+comparison / arithmetic / logical / nullish / ternary / unary, string ops
+(`startsWith/endsWith/contains/substring/indexOf/length/trim/concat/replace/toUpperCase/toLowerCase/like/isEmpty/isNullOrEmpty/isNull/isNotNull`),
+group aggregates (`entries.count/sum/avg/min/max`, incl. `entries.where(…).<agg>` filters),
+`Math.floor/ceil/round/abs`. Free identifiers that aren't range vars / `let`s / globals
+fail explicitly (`unknown range variable …`) — only lambda-parameter properties compile.
+
+## Unsupported (explicit fail, not silent SQL)
+
+Subqueries (`from … select` inside an expression — materialize with `toArray()` first),
+third `from` (chain `.selectMany()` instead), chained joins before a pending `join…select`,
+`let` before a second `from`, `from`/`join`/`orderby` after non-terminal `join` / `group … into`,
+`orderby` after `group`, member-path join sources (use second-`from`), non-placeholder
+join sources, group-key references other than `g.key` (those need `HAVING`).
+
+## Editors
+
+Highlighting + diagnostics come from the same `grammar-def.ts` + parser: see
+[`apps/editors`](../../apps/editors/README.md) (`linq-ts.lq`, TextMate + semantic tokens
++ TS Server diagnostics via `validateSourceWithRanges`).
