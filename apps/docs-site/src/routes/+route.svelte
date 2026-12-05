@@ -102,7 +102,13 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 			{ href: '/core/joins', label: 'Joins' },
 			{ href: '/core/set-ops', label: 'Set operations' },
 			{ href: '/core/aggregations', label: 'Aggregations' },
-			{ href: '/core/cud', label: 'Writes (CUD)' },
+		],
+	},
+	{
+		title: 'CUD engines',
+		links: [
+			{ href: '/cud-engines', label: 'CUD engines' },
+			{ href: '/cud-engines/direct', label: 'direct' },
 		],
 	},
 	{
@@ -117,11 +123,10 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 	{
 		title: 'LQ DSL',
 		links: [
-			{ href: '/lq/syntax-v1', label: 'LQ syntax (v1)' },
-			{ href: '/lq/join-group', label: 'LQ joins & grouping' },
+			{ href: '/lq/syntax', label: 'LQ syntax' },
+			{ href: '/lq/join-group', label: 'Joins & grouping' },
 			{ href: '/lq/expressions', label: 'Expression language' },
 			{ href: '/lq/plugin', label: 'Build plugin' },
-			{ href: '/lq/grammars', label: 'Grammars' },
 		],
 	},
 	{
@@ -265,7 +270,7 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 						/>
 					</svg>
 				</label>
-				<a href="https://github.com/linq-ts/linq.ts" class="btn btn-ghost btn-sm hidden sm:inline-flex"
+				<a href="https://github.com/eddow/linq.ts" class="btn btn-ghost btn-sm hidden sm:inline-flex"
 					>GitHub</a
 				>
 			</div>

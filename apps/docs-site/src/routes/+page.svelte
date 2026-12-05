@@ -10,7 +10,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 			<div class="badge badge-primary mb-4">C# LINQ-style queries in TypeScript</div>
 			<h1 class="text-5xl font-bold">linq.ts</h1>
 			<p class="py-6 text-lg opacity-80">
-				One composable API over in-memory rows and SQL. Write the query once — run it
+				One composable API over in-memory rows and SQL — extended into a complete ORM with CUD writes. Write the query once — run it
 				against arrays with <code>@linq.ts/core</code>, against Postgres/SQLite with
 				<code>@linq.ts/knex</code>, or spell it as a comprehension with <code>@linq.ts/lq</code>.
 			</p>
@@ -27,10 +27,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	<div class="card bg-base-100 border border-base-200">
 		<div class="card-body">
 			<h2 class="card-title">In-memory</h2>
-			<p class="opacity-70 text-sm">
-				<code>from</code> / <code>range</code> / <code>repeat</code> / <code>empty</code> — deferred pipelines,
-				value-equality set ops, sync + async terminals.
-			</p>
+			<p class="opacity-70 text-sm">Deferred pipelines over <code>from</code> roots — value-equality set ops, sync + async terminals.</p>
 			<div class="card-actions justify-end">
 				<a href="/core/filtering" class="btn btn-sm">Core</a>
 			</div>
@@ -39,10 +36,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	<div class="card bg-base-100 border border-base-200">
 		<div class="card-body">
 			<h2 class="card-title">SQL via Knex</h2>
-			<p class="opacity-70 text-sm">
-				One statement per terminal, <code>toSQL()</code> inspection, cursor streaming,
-				statement budgets.
-			</p>
+			<p class="opacity-70 text-sm">One statement per terminal, <code>toSQL()</code> inspection, cursor streaming, statement budgets.</p>
 			<div class="card-actions justify-end">
 				<a href="/knex/provider" class="btn btn-sm">Knex</a>
 			</div>
@@ -51,41 +45,22 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	<div class="card bg-base-100 border border-base-200">
 		<div class="card-body">
 			<h2 class="card-title">LQ comprehension</h2>
-			<p class="opacity-70 text-sm">
-				<code>lq`from / where / orderby / select`</code> desugars to the same fluent calls — no
-				second execution path.
-			</p>
+			<p class="opacity-70 text-sm">Desugars to the same fluent calls — no second execution path.</p>
 			<div class="card-actions justify-end">
-				<a href="/lq/syntax-v1" class="btn btn-sm">LQ</a>
+				<a href="/lq/syntax" class="btn btn-sm">LQ</a>
 			</div>
 		</div>
 	</div>
 </div>
 
 <div class="mt-8">
-	<h2 class="font-bold mb-2">Install once, query everywhere</h2>
-	<Code snippet={codeHtml['home-install']} />
+	<h2 class="font-bold mb-2">For your app</h2>
+<Code snippet={codeHtml['home-install']} />
 </div>
 
-<div class="alert alert-info mt-8">
-	<svg
-		xmlns="http://www.w3.org/2000/svg"
-		fill="none"
-		viewBox="0 0 24 24"
-		class="stroke-current shrink-0 w-6 h-6"
-	>
-		<title>Information</title>
-		<path
-			stroke-linecap="round"
-			stroke-linejoin="round"
-			stroke-width="2"
-			d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-		></path>
-	</svg>
-	<span
-		>The reference specs live in <code>openspec/specs/*</code>. These guides distill them into
-		copyable examples.</span
-	>
+<div class="mt-8">
+	<h2 class="font-bold mb-2">To hack on linq.ts itself</h2>
+<Code snippet={codeHtml['home-dev']} />
 </div>
 <DocsNav
 	next={{ href: '/install', label: 'Installation' }}

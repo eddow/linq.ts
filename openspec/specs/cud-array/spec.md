@@ -16,7 +16,7 @@ Providers (`mem`, `knex`, ...) SHALL NOT import engines (`direct`, ...), and eng
 
 ### Requirement: Direct write mixin
 
-`directCrud(provider)` SHALL return a stable (identity-memoized) provider view whose writable `from()` roots additionally expose `DirectWrites<Entry>` (`insert` / `update` / `delete` / `upsert` / `mergeFrom`, each with a `*Returning` variant), delegating to the provider's `execute` / `executeReturning` with the root as target. Read-only roots SHALL be returned unwrapped. Userland composition that must stay assignable to a concrete provider class SHALL declare an explicit `interface DirectX extends X { from(...) }` at the composition site (`Omit` drops protected `ACud` members); neither provider nor engine ships such a coupling.
+`directCrud(provider)` SHALL return a stable (identity-memoized) provider view whose writable `from()` roots additionally expose `DirectWrites<Entry>` (`insert` / `update` / `delete` / `upsert` / `mergeFrom`, each with a `*Get` variant), delegating to the provider's `execute` / `executeReturning` with the root as target. Read-only roots SHALL be returned unwrapped. Userland composition that must stay assignable to a concrete provider class SHALL declare an explicit `interface DirectX extends X { from(...) }` at the composition site (`Omit` drops protected `ACud` members); neither provider nor engine ships such a coupling.
 
 #### Scenario: Direct methods delegate
 - **WHEN** calling `table.update(match, patch)` on a wrapped writable root

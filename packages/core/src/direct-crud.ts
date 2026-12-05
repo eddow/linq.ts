@@ -20,20 +20,20 @@ type MergeActions<Entry extends object, Source> =
 			whenNotMatched: (source: Source) => Entry
 	  }
 
-/** Count and returning variants of each write command, bound to a writable root. */
+/** Count and row-getting (`*Get`) variants of each write command, bound to a writable root. */
 export interface DirectWrites<Entry extends object> {
 	insert(rows: readonly Entry[]): Promise<number>
-	insertReturning(rows: readonly Entry[]): Promise<readonly Entry[]>
+	insertGet(rows: readonly Entry[]): Promise<readonly Entry[]>
 	update(match: Match<Entry>, patch: Patch<Entry>, options?: UpdateOptions): Promise<number>
-	updateReturning(
+	updateGet(
 		match: Match<Entry>,
 		patch: Patch<Entry>,
 		options?: UpdateOptions
 	): Promise<readonly Entry[]>
 	delete(match: Match<Entry>, options?: DeleteOptions): Promise<number>
-	deleteReturning(match: Match<Entry>, options?: DeleteOptions): Promise<readonly Entry[]>
+	deleteGet(match: Match<Entry>, options?: DeleteOptions): Promise<readonly Entry[]>
 	upsert(match: Match<Entry>, insert: Entry, patch: Patch<Entry>): Promise<number>
-	upsertReturning(
+	upsertGet(
 		match: Match<Entry>,
 		insert: Entry,
 		patch: Patch<Entry>
@@ -43,7 +43,7 @@ export interface DirectWrites<Entry extends object> {
 		match: (target: Entry, source: Source) => boolean,
 		actions: MergeActions<Entry, Source>
 	): Promise<number>
-	mergeFromReturning<Source>(
+	mergeFromGet<Source>(
 		source: QuerySource<Source>,
 		match: (target: Entry, source: Source) => boolean,
 		actions: MergeActions<Entry, Source>
@@ -55,25 +55,25 @@ const directPrototype = cached1(
 		insert(this: WriteTarget<object, Handle>, rows) {
 			return executor.execute(this, { kind: 'insert', rows })
 		},
-		insertReturning(this: WriteTarget<object, Handle>, rows) {
+		insertGet(this: WriteTarget<object, Handle>, rows) {
 			return executor.executeReturning(this, { kind: 'insert', rows })
 		},
 		update(this: WriteTarget<object, Handle>, match, patch, options) {
 			return executor.execute(this, { ...options, kind: 'update', match, patch })
 		},
-		updateReturning(this: WriteTarget<object, Handle>, match, patch, options) {
+		updateGet(this: WriteTarget<object, Handle>, match, patch, options) {
 			return executor.executeReturning(this, { ...options, kind: 'update', match, patch })
 		},
 		delete(this: WriteTarget<object, Handle>, match, options) {
 			return executor.execute(this, { ...options, kind: 'delete', match })
 		},
-		deleteReturning(this: WriteTarget<object, Handle>, match, options) {
+		deleteGet(this: WriteTarget<object, Handle>, match, options) {
 			return executor.executeReturning(this, { ...options, kind: 'delete', match })
 		},
 		upsert(this: WriteTarget<object, Handle>, match, insert, patch) {
 			return executor.execute(this, { kind: 'upsert', match, insert, patch })
 		},
-		upsertReturning(this: WriteTarget<object, Handle>, match, insert, patch) {
+		upsertGet(this: WriteTarget<object, Handle>, match, insert, patch) {
 			return executor.executeReturning(this, { kind: 'upsert', match, insert, patch })
 		},
 		mergeFrom<Source>(
@@ -84,7 +84,7 @@ const directPrototype = cached1(
 		) {
 			return executor.execute(this, { kind: 'mergeFrom', source, match, ...actions })
 		},
-		mergeFromReturning<Source>(
+		mergeFromGet<Source>(
 			this: WriteTarget<object, Handle>,
 			source: QuerySource<Source>,
 			match: (target: object, source: Source) => boolean,

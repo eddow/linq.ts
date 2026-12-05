@@ -13,33 +13,28 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Installation</h1>
 <p class="py-4 opacity-80">
-	Workspace install plus what ships in each package. Copy-paste the workspace flow from the root README — it reads the same here.
+	Add the packages your app reads from. <code>@linq.ts/core</code> is the surface; the SQL provider and the DSL are separate installs.
 </p>
 
 <div class="mt-4">
-<Code snippet={codeHtml['install-steps']} />
+<Code snippet={codeHtml['install-library']} />
 </div>
 
 <div class="grid md:grid-cols-2 gap-4 mt-6">
 	<div class="card bg-base-100 border border-base-200">
 		<div class="card-body">
-			<h2 class="card-title">What you get</h2>
+			<h2 class="card-title">Which package when</h2>
 			<ul class="list-disc list-inside text-sm opacity-80 space-y-1">
-				<li><code>packages/core</code> — provider-neutral <code>QuerySource</code> + in-memory roots + CUD command types</li>
-				<li><code>packages/knex</code> — SQL provider: <code>KnexQueryProvider</code>, <code>toSQL()</code>, streaming</li>
-				<li><code>packages/lq</code> — <code>lq</code> tag + build plugin + editor grammars</li>
-				<li><code>apps/editors</code> — VSCode extension + TS Server plugin (never on npm)</li>
+				<li><code>@linq.ts/core</code> — always: <code>QuerySource</code> shape + in-memory roots</li>
+				<li><code>@linq.ts/knex</code> — when you query SQL (knex peer)</li>
+				<li><code>@linq.ts/lq</code> — when you want comprehensions (+ <code>./plugin</code> at build time)</li>
 			</ul>
 		</div>
 	</div>
 	<div class="card bg-base-100 border border-base-200">
 		<div class="card-body">
-			<h2 class="card-title">Try the docs live</h2>
-<Code snippet={codeHtml['install-dev']} dense />
-			<p class="text-sm opacity-70 mt-2">
-				Every page here has a <code>+page.v</code> probe arm — the API dispatcher needs a leaf
-				<code>.v</code> to claim the URL. Content itself is static: no query executes in SSR.
-			</p>
+			<h2 class="card-title">Contributing</h2>
+			<p class="text-sm opacity-80">This page is for library users. To hack on linq.ts itself, clone <code>github.com/eddow/linq.ts</code> and see the repo README (<code>pnpm install && pnpm build</code>).</p>
 		</div>
 	</div>
 </div>

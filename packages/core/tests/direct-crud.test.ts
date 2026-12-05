@@ -101,13 +101,13 @@ describe('directCrud', () => {
 		expect(table.owner).to.equal(provider)
 		expect(table.handle).to.equal(rows)
 		expect(await table.insert([{ id: 2, gifts: 0 }])).to.equal(1)
-		expect(await table.insertReturning([{ id: 3, gifts: 0 }])).to.deep.equal([{ id: 3, gifts: 0 }])
+		expect(await table.insertGet([{ id: 3, gifts: 0 }])).to.deep.equal([{ id: 3, gifts: 0 }])
 		expect(await table.update({ id: 1 }, { gifts: 1 })).to.equal(1)
-		expect(await table.updateReturning({ id: 2 }, { gifts: 2 })).to.deep.equal([
+		expect(await table.updateGet({ id: 2 }, { gifts: 2 })).to.deep.equal([
 			{ id: 2, gifts: 2 },
 		])
 		expect(await table.upsert({ id: 3 }, { id: 3, gifts: 9 }, { gifts: 3 })).to.equal(1)
-		expect(await table.upsertReturning({ id: 4 }, { id: 4, gifts: 4 }, { gifts: 9 })).to.deep.equal(
+		expect(await table.upsertGet({ id: 4 }, { id: 4, gifts: 4 }, { gifts: 9 })).to.deep.equal(
 			[{ id: 4, gifts: 4 }]
 		)
 		const source = provider.from([
@@ -121,14 +121,14 @@ describe('directCrud', () => {
 			})
 		).to.equal(2)
 		expect(
-			await table.mergeFromReturning(
+			await table.mergeFromGet(
 				provider.from([{ id: 2, gifts: 8 }]),
 				(target, incoming) => target.id === incoming.id,
 				{ whenMatched: (_target, incoming) => ({ gifts: incoming.gifts }) }
 			)
 		).to.deep.equal([{ id: 2, gifts: 8 }])
 		expect(await table.delete({ id: 3 })).to.equal(1)
-		expect(await table.deleteReturning({ id: 4 })).to.deep.equal([{ id: 4, gifts: 4 }])
+		expect(await table.deleteGet({ id: 4 })).to.deep.equal([{ id: 4, gifts: 4 }])
 		expect(rows).to.deep.equal([
 			{ id: 1, gifts: 5 },
 			{ id: 2, gifts: 8 },

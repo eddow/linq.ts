@@ -14,11 +14,23 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Aggregations</h1>
 <p class="py-4 opacity-80">
-	<code>count / sum / avg / min / max</code> fold a sequence to a scalar; <code>groupBy</code> partitions it first so each group aggregates independently.
+	<code>count / sum / avg / min / max</code> fold a sequence to one value (<code>average</code> is an alias of <code>avg</code>). The same call runs in-memory on arrays and as one SQL statement on knex — the page shows both sides. Empty-sequence behavior is C#-faithful: <code>min / max / avg</code> throw <code>InvalidOperationException</code> on zero rows, while <code>sum</code> and <code>count</code> return <code>0</code>.
 </p>
 
+<h2 class="text-2xl font-bold mt-6">In-memory</h2>
+<div class="mt-2">
 <Code snippet={codeHtml['core-agg']} />
+</div>
+<h2 class="text-2xl font-bold mt-6">Grouped</h2>
+<div class="mt-2">
+<Code snippet={codeHtml['core-agg-group']} />
+</div>
+<h2 class="text-2xl font-bold mt-6">What the server receives</h2>
+<p class="text-sm opacity-70 mt-2">One statement: per-group <code>COUNT</code>/<code>AVG</code> computed where the rows live, not in JS.</p>
+<div class="mt-2">
+<Code snippet={codeHtml['core-agg-sql']} title="SQL — groupBy lowers to GROUP BY" />
+</div>
 <DocsNav
-	next={{ href: '/core/cud', label: 'Writes (CUD)' }}
-	related={[{ href: '/core/cud', label: 'Writes' }]}
+	next={{ href: '/cud-engines', label: 'CUD engines' }}
+	related={[{ href: '/cud-engines', label: 'CUD engines' }]}
 />

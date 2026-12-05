@@ -14,11 +14,11 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">TS Server plugin</h1>
 <p class="py-4 opacity-80">
-	The TypeScript Server plugin proxies <code>getSemanticDiagnostics</code> and reports <code>validateSourceWithRanges</code> diagnostics inside <code>lq</code> templates. Tag resolution: <code>tsconfig.json</code> plugin entry <code>tagName</code> &gt; VSCode <code>lq.tagName</code> &gt; <code>&quot;lq&quot;</code>.
+	The TypeScript Server plugin proxies <code>getSemanticDiagnostics</code> and reports <code>validateSourceWithRanges</code> diagnostics inside <code>lq</code> templates. Tag resolution: <code>tsconfig.json</code> plugin entry <code>tagName</code> &gt; VSCode <code>lq.tagName</code> &gt; <code>lq</code>.
 </p>
 
 <Code snippet={codeHtml['editors-tsplugin']} />
 <DocsNav
 	next={{ href: '/', label: 'Overview' }}
-	related={[{ href: '/lq/syntax-v1', label: 'LQ syntax (v1)' }]}
+	related={[{ href: '/lq/syntax', label: 'LQ syntax' }]}
 />

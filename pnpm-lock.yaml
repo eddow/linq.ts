@@ -58,7 +58,7 @@ importers:
         specifier: ^0.2.0
         version: 0.2.1(svelte@5.60.2)(typescript@5.9.3)(vite@6.4.6(@types/node@26.6.11)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
       '@swelte/ssr-qjs':
-        specifier: ^0.2.0
+        specifier: ^0.2.1
         version: 0.2.1(rollup@4.70.0)(svelte@5.60.2)(vite@6.4.6(@types/node@26.6.11)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15))
       svelte:
         specifier: ^5.0.0
@@ -3275,7 +3275,7 @@ snapshots:
 
   '@rollup/pluginutils@5.6.0(rollup@4.70.0)':
     dependencies:
-      '@types/estree': 1.0.7
+      '@types/estree': 1.0.11
       estree-walker: 2.0.2
       picomatch: 4.0.7
     optionalDependencies:
@@ -4252,7 +4252,7 @@ snapshots:
 
   is-reference@1.2.1:
     dependencies:
-      '@types/estree': 1.0.7
+      '@types/estree': 1.0.11
 
   is-reference@3.0.3:
     dependencies:

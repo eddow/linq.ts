@@ -7,34 +7,37 @@
  */
 export interface SnippetSource {
 	code: string
-	lang: 'ts' | 'bash' | 'json'
+	lang: 'ts' | 'bash' | 'json' | 'sql'
 }
 
 export const snippets: Record<string, SnippetSource> = {
 	'home-install': {
 		lang: 'bash',
-		code: `pnpm install
-# workspace root: installs every package + app
-pnpm build      # build all packages
+		code: `npm install @linq.ts/core
+# only what you read from — add a provider when you need one
+npm install @linq.ts/knex   # SQL provider (knex peer)
+npm install @linq.ts/lq      # comprehension DSL (optional)`,
+	},
+	'install-library': {
+		lang: 'bash',
+		code: `npm install @linq.ts/core
+
+# then add what the app reads from:
+npm install @linq.ts/knex     # SQL via knex
+npm install @linq.ts/lq        # lq\`...\` comprehensions`,
+	},
+	'home-dev': {
+		lang: 'bash',
+		code: `git clone https://github.com/eddow/linq.ts
+cd linq.ts
+pnpm install && pnpm build
 pnpm --filter docs-site dev  # docs at http://localhost:5174`,
-	},
-	'install-steps': {
-		lang: 'bash',
-		code: `pnpm install
-pnpm build
-pnpm test       # mocha: packages + apps tests
-pnpm check      # check:imports + check:publish + check:grammars`,
-	},
-	'install-dev': {
-		lang: 'bash',
-		code: `pnpm --filter docs-site dev    # this site
-# open http://localhost:5174`,
 	},
 	'quickstart-mem': {
 		lang: 'ts',
 		code: `import { from } from '@linq.ts/core'
 
-// in-memory
+// users is an array (or Set) of rows — from() wraps it in a QuerySource
 const names = await from(users)
 	.where((u) => u.age > 25)
 	.orderBy((u) => u.age)
@@ -48,10 +51,10 @@ const names = await from(users)
 import { KnexQueryProvider } from '@linq.ts/knex'
 
 const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
-const provider = new KnexQueryProvider(db)
+const dbq = new KnexQueryProvider(db)
 
 // same shape, compiled to parameterized SQL
-const rows = await provider
+const rows = await dbq
 	.from<User>('users')
 	.where((u) => u.age > 25)
 	.select((u) => ({ name: u.name, age: u.age }))
@@ -59,65 +62,61 @@ const rows = await provider
 	},
 	'quickstart-lq': {
 		lang: 'ts',
-		code: `import { lq } from '@linq.ts/lq'
+		code: `import lq from '@linq.ts/lq'
 
 // comprehension DSL desugars to where/select/orderBy
-const rows = await lq<User>
-	from u in USERS
+const rows = await lq<User>\`
+	from u in \${users}
 	where u.age > 25
 	orderby u.age
 	select u.name
-.toArray()`,
+\`.toArray()`,
 	},
 	'quickstart-page': {
 		lang: 'ts',
-		code: `import { from, range } from '@linq.ts/core'
-
-// filtering + projection + paging + aggregates
-const page = await from(users)
+		code: `// paging stays on the query — mem slices, SQL adds LIMIT/OFFSET
+const page = await users
 	.where((u) => u.department === 'IT')
 	.orderBy((u) => u.age)
 	.skip(10)
 	.take(10)
 	.select((u) => ({ name: u.name, age: u.age }))
-	.toArray()
-
-const n = range(1, 10).sum() // 55`,
+	.toArray()`,
 	},
 	'quickstart-deferred': {
 		lang: 'ts',
-		code: `const q = provider.from<User>('users').where((u) => u.age > 25).take(10)
+		code: `const q = dbq.from<User>('users').where((u) => u.age > 25).take(10)
 q.toSQL() // { sql, bindings } -- no query executed
 await q.toArray() // executes
 for await (const row of q) { /* cursor streaming, no full buffering */ }`,
 	},
 	'core-filter': {
 		lang: 'ts',
-		code: `const adults = await from(users)
+		code: `const adults = await users
 	.where((u) => u.age >= 18)
 	.toArray()
 
-const firstAlice = from(users).first((u) => u.name === 'Alice')
-const maybe = from(users).firstOrDefault((u) => u.age > 99) // null, no throw
+const firstAlice = users.first((u) => u.name === 'Alice')
+const maybe = users.firstOrDefault((u) => u.age > 99) // null, no throw
 
-const hasAdmins = await from(users).any((u) => u.role === 'admin')`,
+const hasAdmins = await users.any((u) => u.role === 'admin')`,
 	},
 	'core-projection': {
 		lang: 'ts',
-		code: `const names = await from(users)
+		code: `const names = await users
 	.select((u) => u.name)
 	.toArray()
 
-const cards = await from(users)
+const cards = await users
 	.select((u) => ({ name: u.name, age: u.age }))
 	.toArray()
 
 // value-equality: distinct compares by stableKey, not reference
-const uniq = await from(rows).distinct().toArray()`,
+const uniqEmails = await users.select((u) => u.email).distinct().toArray()`,
 	},
 	'core-ordering': {
 		lang: 'ts',
-		code: `const page = await from(users)
+		code: `const page = await users
 	.orderBy((u) => u.age)
 	.thenByDescending((u) => u.name)
 	.skip(10)
@@ -126,44 +125,91 @@ const uniq = await from(rows).distinct().toArray()`,
 	},
 	'core-join': {
 		lang: 'ts',
-		code: `const rows = await from(users)
+		code: `const rows = await users
 	.join(
-		from(depts),
+		departments,
 		(u) => u.deptId,
 		(d) => d.id,
 		(u, d) => ({ user: u.name, dept: d.name }),
 	)
 	.toArray()`,
 	},
+	'core-join-left': {
+		lang: 'ts',
+		code: `// left join: unmatched outers survive with a null inner
+const rows = await users
+	.join(
+		departments,
+		(u) => u.deptId,
+		(d) => d.id,
+		(u, d) => ({ user: u.name, dept: d?.name ?? null }),
+		'left',
+	)
+	.toArray()
+// [{ user: 'Alice', dept: 'IT' }, { user: 'Bob', dept: null }]`,
+	},
 	'core-setops': {
 		lang: 'ts',
 		code: `// union / intersect / except (+ *By keyed variants), concat, distinct
-const merged = await from(a).union(from(b)).toArray()
-const common = await from(a).intersect(from(b)).toArray()
-const onlyA = await from(a).except(from(b)).toArray()
+const hires = await itStaff.union(hrStaff).toArray()
+const both = await itStaff.intersect(managers).toArray()
+const onlyIt = await itStaff.except(managers).toArray()
 
 // keyed: first row per key wins
-const deduped = await from(rows).distinctBy((r) => r.email).toArray()`,
+const byEmail = await users.distinctBy((r) => r.email).toArray()`,
 	},
 	'core-agg': {
 		lang: 'ts',
-		code: `const total = from(users).sum((u) => u.age)
-const n = await from(users).count()
-const avgAge = await from(users).average((u) => u.age)
-
-// grouped: one row per key with aggregates
-const byDept = await from(users)
+		code: `const headcount = await users.count()
+const totalAge = users.sum((u) => u.age)`,
+	},
+	'core-agg-group': {
+		lang: 'ts',
+		code: `const byDept = await users
 	.groupBy((u) => u.department)
 	.select((g) => ({ dept: g.key, n: g.count(), avg: g.average((u) => u.age) }))
 	.toArray()`,
 	},
-	'core-cud': {
+	'core-agg-sql': {
+		lang: 'sql',
+		code: `select \`department\`, count(*) as \`n\`, avg(\`age\`) as \`avg\` from \`users\` group by \`department\``,
+	},
+	'direct-setup': {
 		lang: 'ts',
-		code: `await provider.execute(target, { kind: 'insert', rows: [{ id: 5, name: 'Eve' }] })
-await provider.execute(target, { kind: 'update', match: { department: 'HR' }, patch: { age: 26 } })
-await provider.execute(target, { kind: 'delete', match: (u) => u.age < 18 })
-await provider.execute(target, {
-	kind: 'upsert', match: { id: 1 }, insert: { id: 1, name: 'A' }, patch: { name: 'A2' },
+		code: `import { MemCrudProvider } from '@linq.ts/core'
+import { directCrud } from '@linq.ts/core/direct'
+
+// mount the engine on the provider — reads are untouched, writable roots gain methods
+const provider = directCrud(MemCrudProvider.instance)
+const staff = provider.from(users) // users: User[] (or Set<User>)`,
+	},
+	'direct-insert': {
+		lang: 'ts',
+		code: `await staff.insert([{ name: 'Eve', age: 30 }])
+const added = await staff.insertGet([{ name: 'Ada', age: 36 }])`,
+	},
+	'direct-update': {
+		lang: 'ts',
+		code: `await staff.update({ department: 'HR' }, { age: 26 })
+await staff.updateGet((u) => u.age < 18, { age: 18 }, { expected: 'one' })`,
+	},
+	'direct-delete': {
+		lang: 'ts',
+		code: `await staff.delete((u) => u.age < 18)
+const removed = await staff.deleteGet({ name: 'Ada' })`,
+	},
+	'direct-upsert': {
+		lang: 'ts',
+		code: `await staff.upsert({ id: 1 }, { id: 1, name: 'A' }, { name: 'A2' })`,
+	},
+	'direct-merge': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core'
+
+// incoming: any query of source rows — an array works, or another provider's query
+await staff.mergeFrom(from(newHires), (t, s) => t.id === s.id, {
+	whenMatched: (t, s) => ({ hired: true }),
+	whenNotMatched: (s) => ({ ...s, hired: true }),
 })`,
 	},
 	'knex-provider': {
@@ -174,7 +220,8 @@ import { KnexQueryProvider } from '@linq.ts/knex'
 const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
 const provider = new KnexQueryProvider(db)
 
-// DB-side roots; range/repeat/empty compile to recursive CTEs
+// lib/db.ts: compose once, share everywhere (pick the CUD engine there too)
+// db.ts: export const dbq = directCrud(new KnexQueryProvider(db))
 const rows = await provider
 	.from<User>('users')
 	.where((u) => u.age > 25)
@@ -191,79 +238,57 @@ q.toQueryPlan() // [ { sql, bindings } ] -- single statement today`,
 	},
 	'knex-stream': {
 		lang: 'ts',
-		code: `// cursor streaming: never buffers the full set
-for await (const row of q) { /* ... */ }
+		code: `const q = dbq.from<User>('users').where((u) => u.age > 25).orderBy((u) => u.age)
 
-// statement budgets: one composed query maps to one statement`,
+// cursor streaming: never buffers the full set
+for await (const row of q) { /* ... */ }`,
 	},
-	'knex-cud': {
+	'lq-syntax': {
 		lang: 'ts',
-		code: `// writes: table() roots carry the table handle; views stay read-only
-const users = provider.table<User>('users')
-await provider.execute(users, { kind: 'insert', rows: [{ name: 'Ada', age: 36 }] })
-await provider.execute(users, { kind: 'update', match: { name: 'Ada' }, patch: { age: 37 } })
-await provider.executeReturning(users, { kind: 'delete', match: (u) => u.age < 18 })
+		code: `import lq from '@linq.ts/lq'
 
-const trx = await provider.beginTransaction()
-await trx.execute(users, { kind: 'insert', rows: [{ name: 'Bo', age: 41 }] })
-await trx.commit() // or await trx.rollback()`,
-	},
-	'lq-v1': {
-		lang: 'ts',
-		code: `import { lq } from '@linq.ts/lq'
-
-const rows = await lq
-	from u in USERS
-	where u.age > MIN
+const rows = await lq\`
+	from u in \${users}
+	where u.age > minAge
 	orderby u.age descending
 	select { name: u.name, age: u.age }
-.toArray()`,
+\`.toArray()`,
 	},
 	'lq-group': {
 		lang: 'ts',
 		code: `// joins + grouping
-const deptCounts = await lq
-	from u in USERS
-	join d in DEPTS on u.deptId equals d.id
+const deptCounts = await lq\`
+	from u in \${users}
+	join d in depts on u.deptId equals d.id
 	group u by d.name into g
 	select { dept: g.key, n: g.count() }
-.toArray()`,
+\`.toArray()`,
 	},
 	'lq-expr': {
 		lang: 'ts',
 		code: `// string ops, group aggregates, Math helpers all compile
-const rows = await lq
-	from u in USERS
+const rows = await lq\`
+	from u in \${users}
 	where u.name.startsWith('A')
 	select u.name
-.toArray()`,
+\`.toArray()`,
 	},
 	'lq-plugin': {
 		lang: 'ts',
 		code: `import { lqPlugin } from '@linq.ts/lq/plugin'
 
-// vite: fail builds on invalid templates, or compile analyzable ones
-// to from(...).where(...).select(...) method chains
+// validate-only (default): fail the build on invalid lq templates
+// compile: also emit from(...).where(...).select(...) for analyzable
+// templates; the rest keep the runtime tag and parse in the browser
 export default {
-	plugins: [lqPlugin({ mode: 'compile' })],
+	plugins: [lqPlugin({ mode: 'validate-only' })],
 }`,
-	},
-	'lq-grammar': {
-		lang: 'ts',
-		code: `import { getTextMateGrammar, getMonarchDef } from '@linq.ts/lq/grammars'
-
-// pure builders from grammar-def.ts (single source of truth)
-const tm = getTextMateGrammar() // VSCode highlighting
-const monarch = getMonarchDef() // Monaco editor`,
 	},
 	'editors-vscode': {
 		lang: 'bash',
 		code: `# regenerate + verify the packed extension dir
 pnpm --filter @linq.ts/lq-editors emit:vscode
-pnpm check:grammars
-
-# pack + install dry-run (vsix lands in gitignored dist/)
-pnpm --filter @linq.ts/lq-editors pack:vsix`,
+pnpm check:grammars`,
 	},
 	'editors-tsplugin': {
 		lang: 'json',

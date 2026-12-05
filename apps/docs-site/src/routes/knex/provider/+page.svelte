@@ -14,11 +14,11 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Provider setup</h1>
 <p class="py-4 opacity-80">
-	<code>KnexQueryProvider</code> wraps a knex instance. <code>from(table)</code> starts a query root; <code>table(name)</code> starts a writable root (plain views stay read-only). <code>range / repeat / empty</code> compile to recursive CTEs.
+	<code>KnexQueryProvider</code> wraps a knex instance. <code>from(table)</code> starts a read-only query root — use it for everything that only reads. <code>table(name)</code> starts a writable root carrying the table handle; derived views stay read-only even on a writable provider. <code>range / repeat / empty</code> compile to recursive CTEs, so generated sequences never round-trip through JS. Compose the CUD engine in your <code>lib/db.ts</code> so every import shares it.
 </p>
 
 <Code snippet={codeHtml['knex-provider']} />
 <DocsNav
 	next={{ href: '/knex/sql-lowering', label: 'SQL lowering' }}
-	related={[{ href: '/core/cud', label: 'Writes (CUD)' }]}
+	related={[{ href: '/cud-engines', label: 'CUD engines' }]}
 />

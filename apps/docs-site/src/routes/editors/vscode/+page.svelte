@@ -14,11 +14,11 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">VSCode extension</h1>
 <p class="py-4 opacity-80">
-	The <code>linq-ts.lq</code> extension ships TextMate colouring plus semantic tokens from one VSIX. Regenerate the packed dir, verify the freshness gate, then F5 into an Extension Development Host.
+	Install <code>linq-ts.lq</code> from the Marketplace/OpenVSX: TextMate colouring plus semantic tokens for <code>lq</code> templates. Custom tag names work via the <code>lq.tagName</code> setting.
 </p>
 
 <Code snippet={codeHtml['editors-vscode']} />
 <DocsNav
 	next={{ href: '/editors/ts-plugin', label: 'TS Server plugin' }}
-	related={[{ href: '/lq/grammars', label: 'Grammars' }]}
+	related={[{ href: '/lq/syntax', label: 'LQ syntax' }]}
 />

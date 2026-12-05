@@ -24,7 +24,7 @@ const first = from(users).first((u) => u.name === 'Alice')
 | `src/mem-linq.ts` | In-memory roots: `from()` / `range()` / `repeat()` / `empty()`, `DirectQuerySource`, `MemQuerySource`. Deferred: ops append to a pipeline, terminals pull. One-shot generators stream once (C# parity, no memoization). |
 | `src/mem.ts` | Writable memory roots: `MemCrudSource` (live `Entry[] \| Set<Entry>`), `MemCrudProvider`, staged `MemTransaction` (commit swaps copies in place). |
 | `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `upsert` / `mergeFrom`, `Match` / `Patch`, `CUD` / `Transaction` / `TransactionalCUD`, `ACud` base + `assertWriteAllowed`. |
-| `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/upsert/mergeFrom` + `*Returning`), `DirectProvider` view type. |
+| `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/upsert/mergeFrom` + `*Get`), `DirectProvider` view type. |
 | `src/utils.ts` | `mapObject`, `cached1` (identity memo), `overProto` (proxy mixin keeping `this` bound). |
 | `src/parse.ts` + `src/nodes.ts` + `src/lx-types.ts` | Lambda → IR: `where(u => …)` / `select` / `join` / `groupBy` compile via `acorn` to `DbValue` (`DbVariable` columns, `DbAtom` literals, `DbOperator` ops). Full operator catalog in `src/operations.ts`. |
 | `src/index.ts` | **End-user entry** (`@linq.ts/core`): mem access (`from()` mem overload — writable for object collections, `MemCrudProvider`, read-only roots) + `QuerySource` shapes + CUD command *types*. Ships the plain provider only; compose with `./direct` in userland for root methods. No `parse`/`acorn`. |
