@@ -49,7 +49,9 @@ interface QueryShape<Entry, Async extends boolean, Self> {
 	where(predicate: (entry: Entry) => boolean): Self
 	whereIndexed(predicate: (entry: Entry, index: number) => boolean): Self
 	select<Output>(selector: (entry: Entry) => Output): SameFlavor<Async, Output>
-	selectIndexed<Output>(selector: (entry: Entry, index: number) => Output): SameFlavor<Async, Output>
+	selectIndexed<Output>(
+		selector: (entry: Entry, index: number) => Output
+	): SameFlavor<Async, Output>
 	toArray(): Await<Async, Entry[]>
 	/** Row-by-row iteration without full buffering (cursor on remote providers). */
 	first(predicate?: (entry: Entry) => boolean): Await<Async, Entry>
@@ -192,7 +194,7 @@ export interface QueryProvider {
 	repeat<T>(value: T, count: number): QuerySource<T>
 	empty<T>(): QuerySource<T>
 }
-export abstract class BaseQuerySource<Entry> implements QuerySource<Entry> {
+export abstract class AQuerySource<Entry> implements QuerySource<Entry> {
 	protected constructor(protected source: any) {}
 	get knex(): any {
 		return this.source

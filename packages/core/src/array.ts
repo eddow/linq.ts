@@ -308,7 +308,9 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 		}
 		return new ArraySubQuerySource<Output>(mapped())
 	}
-	selectIndexed<Output>(selector: (entry: Entry, index: number) => Output): SyncQuerySource<Output> {
+	selectIndexed<Output>(
+		selector: (entry: Entry, index: number) => Output
+	): SyncQuerySource<Output> {
 		return new ArraySubQuerySource<Output>(mapIndexedStage(this.execute(), selector))
 	}
 	toArray(): Entry[] {
@@ -338,7 +340,10 @@ export class ArraySubQuerySource<Entry> implements SyncQuerySource<Entry> {
 		if (!found) throwEmpty('single')
 		return val
 	}
-	singleOrDefault(predicate?: ((entry: Entry) => boolean) | null, dft?: Entry | null): Entry | null {
+	singleOrDefault(
+		predicate?: ((entry: Entry) => boolean) | null,
+		dft?: Entry | null
+	): Entry | null {
 		try {
 			return typeof predicate === 'function' ? this.single(predicate) : this.single()
 		} catch (e) {

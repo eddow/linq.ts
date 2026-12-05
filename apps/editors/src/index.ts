@@ -59,9 +59,11 @@ export interface LqTsServerPluginInfo {
 	project?: {
 		getCompilerOptions?(): { plugins?: LqTsServerPluginEntry[] }
 		onConfigurationChanged?: (handler: (config: unknown) => void) => void
-		getLanguageService?(...args: unknown[]): {
-			getProgram?(): TsProgramLike | undefined
-		} | undefined
+		getLanguageService?(...args: unknown[]):
+			| {
+					getProgram?(): TsProgramLike | undefined
+			  }
+			| undefined
 		[key: string]: unknown
 	}
 }
@@ -271,7 +273,7 @@ function deepestNodeAt(root: AstNodeLike, pos: number): AstNodeLike | undefined 
 /** Balanced `${...}` inner-expression absolute spans for one template body. */
 function placeholderAbsoluteSpans(
 	body: string,
-	bodyStartAbs: number,
+	bodyStartAbs: number
 ): Array<{ index: number; exprStart: number; exprEnd: number }> {
 	const out: Array<{ index: number; exprStart: number; exprEnd: number }> = []
 	let i = 0
@@ -304,7 +306,7 @@ export function makeTemplateResolver(
 	program: TsProgramLike | undefined,
 	fileName: string,
 	body: string,
-	bodyStartAbs: number,
+	bodyStartAbs: number
 ): (placeholderIndex: number) => ElementProps | null {
 	let sf: TsSourceFileLike | undefined
 	let checker: TsTypeCheckerLike | undefined

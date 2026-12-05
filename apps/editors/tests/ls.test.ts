@@ -1,5 +1,10 @@
 import { expect } from 'chai'
-import { computeSemanticTokens, getConfiguredTag, makeLegend, type LqLegend } from '../src/extension'
+import {
+	computeSemanticTokens,
+	getConfiguredTag,
+	type LqLegend,
+	makeLegend,
+} from '../src/extension'
 import {
 	create,
 	diagnosticsFor,
@@ -96,7 +101,8 @@ describe('lq-editors language service', () => {
 		const kwIdx = legend.tokenTypes.indexOf('keyword')
 		const kws: string[] = []
 		for (let i = 0; i < tokens.length; i += 5) {
-			if (tokens[i + 3] === kwIdx) kws.push(src.split('\n')[tokens[i]].slice(tokens[i + 1], tokens[i + 1] + tokens[i + 2]))
+			if (tokens[i + 3] === kwIdx)
+				kws.push(src.split('\n')[tokens[i]].slice(tokens[i + 1], tokens[i + 1] + tokens[i + 2]))
 		}
 		expect(kws).to.deep.equal(['from', 'in', 'where', 'select'])
 		const custom = `const q = linq\`from u in \${users} select u\``
@@ -126,12 +132,14 @@ describe('lq-editors language service', () => {
 			}
 		}
 		const BT = String.fromCharCode(96)
-		const fin = at('const q = lq' + BT + "from g in \${rows} where g.key != 'Finance' select g" + BT)
+		const fin = at(`const q = lq${BT}from g in \${rows} where g.key != 'Finance' select g${BT}`)
 		expect(fin.get('string')).to.deep.equal(["'Finance'"])
 		expect(fin.get('operator')).to.include('!=')
 		expect(fin.get('property')).to.include('key')
 		expect(fin.get('keyword')).to.include('where')
-		const proj = at('const q = lq' + BT + 'from g in \${rows} group u by u.dept into g select { dept: g.key, n: g.count() }' + BT)
+		const proj = at(
+			`const q = lq${BT}from g in \${rows} group u by u.dept into g select { dept: g.key, n: g.count() }${BT}`
+		)
 		expect(proj.get('method')).to.include('count')
 		expect(proj.get('property')).to.include('key')
 		// punctuation has no legend slot by design (TextMate owns `{}`);
@@ -141,20 +149,20 @@ describe('lq-editors language service', () => {
 	it('placeholder spans stay opaque and ordered', () => {
 		const legend: LqLegend = makeLegend()
 		const BT = String.fromCharCode(96)
-		const src =
-			'const q = lq' + BT + 'from u in \${users} where g.key != \${threshold} && u.where > 0 select u' + BT
+		const src = `const q = lq${BT}from u in \${users} where g.key != \${threshold} && u.where > 0 select u${BT}`
 		const data = computeSemanticTokens(src, 'lq', legend).data
 		const lines = src.split('\n')
 		const texts = (type: LqLegend['tokenTypes'][number]): string[] => {
 			const idx = legend.tokenTypes.indexOf(type)
 			const out: string[] = []
 			for (let j = 0; j < data.length; j += 5) {
-				if (data[j + 3] === idx) out.push(lines[data[j]].slice(data[j + 1], data[j + 1] + data[j + 2]))
+				if (data[j + 3] === idx)
+					out.push(lines[data[j]].slice(data[j + 1], data[j + 1] + data[j + 2]))
 			}
 			return out
 		}
 		// placeholders are single opaque variable spans...
-		expect(texts('variable').filter((t) => t.startsWith('\${'))).to.have.length(2)
+		expect(texts('variable').filter((t) => t.startsWith('${'))).to.have.length(2)
 		// ...operators still fire outside them, and strings stay strings
 		expect(texts('operator')).to.include('!=')
 		expect(texts('operator')).to.include('&&')

@@ -1,6 +1,6 @@
 import {
 	ArraySubQuerySource,
-	BaseQuerySource,
+	AQuerySource,
 	DbObject,
 	DbOperator,
 	type DbValue,
@@ -88,7 +88,7 @@ function stableKeyOf(v: unknown): string {
 	)
 	return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${stableKeyOf(val)}`).join(',')}}`
 }
-export class KnexQuerySource<Entry> extends BaseQuerySource<Entry> {
+export class KnexQuerySource<Entry> extends AQuerySource<Entry> {
 	private state: KnexQueryState<Entry>
 	constructor(knex: Knex, tableName: string, state?: KnexQueryState<Entry>) {
 		super(knex)
@@ -1042,7 +1042,7 @@ export class KnexQuerySource<Entry> extends BaseQuerySource<Entry> {
 		return this.state.tableName
 	}
 }
-class KnexClientRowsQuerySource<T> extends BaseQuerySource<T> {
+class KnexClientRowsQuerySource<T> extends AQuerySource<T> {
 	constructor(
 		knex: unknown,
 		private table: string,

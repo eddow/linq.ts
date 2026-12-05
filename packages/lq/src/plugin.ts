@@ -15,8 +15,8 @@
 import { analyzeStructure, desugar, emitMethodCalls, type LqAnalysis } from './desugar'
 import { markSourcePlaceholders, parseLqBody, splitPlaceholders } from './parser'
 
-export { markSourcePlaceholders, parseLqBody, sourcePlaceholderIndex } from './parser'
 export type { ParsedClause, ParsedQuery } from './parser'
+export { markSourcePlaceholders, parseLqBody, sourcePlaceholderIndex } from './parser'
 
 export interface LqPluginOptions {
 	mode?: 'validate-only' | 'compile'

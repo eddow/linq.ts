@@ -60,7 +60,14 @@ const SPEC_OPERATORS = [
 describe('lq-expression-grammar', () => {
 	it('vocabulary keys exist on GRAMMAR_DEF.expressions', () => {
 		const e = GRAMMAR_DEF.expressions
-		for (const k of ['constants', 'number', 'strings', 'operators', 'calls', 'punctuation'] as const) {
+		for (const k of [
+			'constants',
+			'number',
+			'strings',
+			'operators',
+			'calls',
+			'punctuation',
+		] as const) {
 			expect(e[k], k).to.not.be.undefined
 		}
 		expect(e.operators.length).to.be.greaterThan(0)

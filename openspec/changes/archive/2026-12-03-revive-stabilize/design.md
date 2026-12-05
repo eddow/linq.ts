@@ -17,7 +17,7 @@ Current state: `DbValue` lost its generic param in `lx-types.ts` but `parse.ts` 
 ## Decisions
 
 - Keep new names `DbAtom`/`DbVariable` (clearer than Given/Variable); update all call sites rather than revert.
-- Add `protected get knex()` (or make `source` `protected readonly` + accessor) on `BaseQuerySource` — minimal visibility fix, avoids making `source: any` public.
+- Add `protected get knex()` (or make `source` `protected readonly` + accessor) on `AQuerySource` — minimal visibility fix, avoids making `source: any` public.
 - Rebuild order: `core` first, then `knex`; add `prebuild` dependency or document `pnpm -r build` topological order (pnpm workspace already orders by dependency).
 - Runner fix: pin CI/dev to Node 20 LTS short-term (`.nvmrc` + docs) because `mocha@10 + tsx@4` is broken on Node 26; file follow-up to migrate to `vitest` in a later change.
 - `dist/` → `.gitignore`, remove committed `dist/`; fix `knex` exports `import: ./dist/index.js` (currently points at non-existent `.mjs`).

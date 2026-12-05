@@ -2,7 +2,7 @@
 
 ## 1. Paging and ordering
 
-- [x] 1.1 Add `skip/take/distinct/thenBy/thenByDescending` to `QuerySource`/`SubQuerySource`/`BaseQuerySource` + Array impl and verify Array paging/ordering tests pass
+- [x] 1.1 Add `skip/take/distinct/thenBy/thenByDescending` to `QuerySource`/`SubQuerySource`/`AQuerySource` + Array impl and verify Array paging/ordering tests pass
 - [x] 1.2 Implement Knex `limit/offset/distinct/order-chain` and verify sqlite parity with Array on the same dataset
 
 ## 2. Joins

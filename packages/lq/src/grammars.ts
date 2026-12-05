@@ -16,13 +16,13 @@ import {
 } from './grammar-def'
 
 export {
-	GRAMMAR_DEF,
-	MEMBER_GUARD,
 	callAlternation,
 	constantAlternation,
 	EXPRESSION_DEF,
+	GRAMMAR_DEF,
 	guardedKeywordAlternation,
 	LQ_VERSION,
+	MEMBER_GUARD,
 	operatorAlternation,
 } from './grammar-def'
 
@@ -80,7 +80,7 @@ export function expressionRules(): GrammarRule[] {
 		{ name: 'placeholder', match: PLACEHOLDER_MATCH, scope: 'variable.other.placeholder.lq' },
 		{
 			name: 'call',
-			match: '\\.(' + callAlternation() + ')\\b(?=\\s*\\()',
+			match: `\\.(${callAlternation()})\\b(?=\\s*\\()`,
 			scope: 'entity.name.function.lq',
 		},
 		{ name: 'clause', match: kw, scope: 'keyword.clause.lq' },
@@ -95,7 +95,7 @@ export function expressionRules(): GrammarRule[] {
 		{ name: 'operator', match: operatorAlternation(), scope: 'keyword.operator.lq' },
 		{
 			name: 'punctuation',
-			match: '[' + GRAMMAR_DEF.expressions.punctuation + ']',
+			match: `[${GRAMMAR_DEF.expressions.punctuation}]`,
 			scope: 'punctuation.definition.lq',
 		},
 	]
@@ -105,7 +105,7 @@ export function getTextMateGrammar(): TextMateGrammar {
 	const rules = expressionRules()
 	const byName = (name: string): GrammarRule => {
 		const rule = rules.find((r) => r.name === name)
-		if (!rule) throw new Error('missing grammar rule: ' + name)
+		if (!rule) throw new Error(`missing grammar rule: ${name}`)
 		return rule
 	}
 	const repository: Record<string, unknown> = {}
@@ -115,7 +115,7 @@ export function getTextMateGrammar(): TextMateGrammar {
 	return {
 		name: 'lq',
 		scopeName: 'source.lq',
-		patterns: rules.map((r) => ({ include: '#' + r.name })),
+		patterns: rules.map((r) => ({ include: `#${r.name}` })),
 		repository,
 	}
 }
@@ -132,7 +132,7 @@ export function getMonarchDef(): MonarchDef {
 
 /** Tree-sitter rules source (single-source: keywords injected from the def). */
 export function getTreeSitterRules(): string {
-	const clauses = GRAMMAR_DEF.clauses.map((k) => '"' + k + '"').join(' ')
-	const contextual = GRAMMAR_DEF.contextual.map((k) => '"' + k + '"').join(' ')
-	return '; lq tree-sitter rules (generated from grammar-def.ts v' + GRAMMAR_DEF.version + ')\n(clauses: ' + clauses + ')\n(contextual: ' + contextual + ')\n'
+	const clauses = GRAMMAR_DEF.clauses.map((k) => `"${k}"`).join(' ')
+	const contextual = GRAMMAR_DEF.contextual.map((k) => `"${k}"`).join(' ')
+	return `; lq tree-sitter rules (generated from grammar-def.ts v${GRAMMAR_DEF.version})\n(clauses: ${clauses})\n(contextual: ${contextual})\n`
 }

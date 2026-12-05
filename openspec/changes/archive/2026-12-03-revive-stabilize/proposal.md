@@ -7,7 +7,7 @@ The working tree is ~19 months dormant (last commit 2025-04-29) and does not com
 ## What Changes
 
 - Finish the `DbAtom`/`DbVariable` rename in `packages/core/src/parse.ts` and `packages/knex/src/engine.ts` (drop generics, pass `variableMap`, fix `Object.entries` unknown casts).
-- Expose the Knex handle in `BaseQuerySource` (protected accessor) so `KnexQuerySource` compiles without reaching into `protected source`.
+- Expose the Knex handle in `AQuerySource` (protected accessor) so `KnexQuerySource` compiles without reaching into `protected source`.
 - Rebuild `@linq.ts/core` `dist` before typechecking `knex`; fix `tsup` export map (`.js` vs `.mjs`) and `gitignore dist/`.
 - Repair test runner: pin Node 20 for now (documented) or migrate `mocha+tsx+yargs` incompatibility so `pnpm test` passes on sqlite.
 - Un-`private` knex decision recorded; commit untracked `docs/`, `operations.ts`, `utils.ts`.

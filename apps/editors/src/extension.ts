@@ -110,7 +110,10 @@ function maskBody(body: string, spans: Array<{ start: number; end: number }>): s
 	return chars.join('')
 }
 
-function maskStringsOnly(body: string): { masked: string; ranges: Array<{ start: number; end: number }> } {
+function maskStringsOnly(body: string): {
+	masked: string
+	ranges: Array<{ start: number; end: number }>
+} {
 	const chars = body.split('')
 	const ranges: Array<{ start: number; end: number }> = []
 	let quote: string | null = null
@@ -155,7 +158,7 @@ export function tokenizeExpressionBody(
 	contextual: string[],
 	calls: string[],
 	constants: string[],
-	operatorAlternation: string,
+	operatorAlternation: string
 ): TokenMatch[] {
 	const out: TokenMatch[] = []
 	const claimed = new Array<boolean>(body.length).fill(false)
@@ -175,7 +178,7 @@ export function tokenizeExpressionBody(
 	const masked = maskBody(body, spans)
 	// calls: `.count(`, `.startsWith(`, `Math.floor(` -- method name spans
 	const callAlt = calls.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-	const callRe = new RegExp('\\.(' + callAlt + ')\\b(?=\\s*\\()', 'g')
+	const callRe = new RegExp(`\\.(${callAlt})\\b(?=\\s*\\()`, 'g')
 	for (const m of strMasked.matchAll(callRe)) {
 		const dotAt = m.index ?? 0
 		if (inSpans(dotAt, spans)) continue
@@ -194,8 +197,8 @@ export function tokenizeExpressionBody(
 	}
 	// keywords with the member-position guard (`u.where` stays a property)
 	const esc = (w: string): string => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-	const kwRe = new RegExp('(?<![.A-Za-z0-9_])\\b(' + clauses.map(esc).join('|') + ')\\b', 'g')
-	const ctxRe = new RegExp('(?<![.A-Za-z0-9_])\\b(' + contextual.map(esc).join('|') + ')\\b', 'g')
+	const kwRe = new RegExp(`(?<![.A-Za-z0-9_])\\b(${clauses.map(esc).join('|')})\\b`, 'g')
+	const ctxRe = new RegExp(`(?<![.A-Za-z0-9_])\\b(${contextual.map(esc).join('|')})\\b`, 'g')
 	for (const m of masked.matchAll(kwRe)) {
 		const s = m.index ?? 0
 		if (claim(s, s + m[0].length)) out.push({ start: s, end: s + m[1].length, type: 'keyword' })
@@ -213,10 +216,15 @@ export function tokenizeExpressionBody(
 		const existing = out.find((t) => t.start === nameStart && t.end === nameStart + name.length)
 		if (existing) existing.modifier = 'declaration'
 		else if (claim(nameStart, nameStart + name.length))
-			out.push({ start: nameStart, end: nameStart + name.length, type: 'variable', modifier: 'declaration' })
+			out.push({
+				start: nameStart,
+				end: nameStart + name.length,
+				type: 'variable',
+				modifier: 'declaration',
+			})
 	}
 	// constants, numbers
-	const constRe = new RegExp('\\b(' + constants.map(esc).join('|') + ')\\b', 'g')
+	const constRe = new RegExp(`\\b(${constants.map(esc).join('|')})\\b`, 'g')
 	for (const m of masked.matchAll(constRe)) {
 		const s = m.index ?? 0
 		if (claim(s, s + m[0].length)) out.push({ start: s, end: s + m[1].length, type: 'number' })
@@ -227,7 +235,7 @@ export function tokenizeExpressionBody(
 		if (claim(s, s + m[0].length)) out.push({ start: s, end: s + m[0].length, type: 'number' })
 	}
 	// operators (longest-first alternation from the shared vocabulary)
-	const opRe = new RegExp('(' + operatorAlternation + ')', 'g')
+	const opRe = new RegExp(`(${operatorAlternation})`, 'g')
 	for (const m of masked.matchAll(opRe)) {
 		const s = m.index ?? 0
 		if (claim(s, s + m[0].length)) out.push({ start: s, end: s + m[1].length, type: 'operator' })
@@ -265,7 +273,12 @@ export function computeSemanticTokens(
 		if (openRel === -1) continue
 		const bodyStart = t.start + openRel + 1
 		const body = source.slice(bodyStart, t.end - 1)
-		const push = (absStart: number, absEnd: number, type: LqTokenType, modifier?: LqTokenModifier): void => {
+		const push = (
+			absStart: number,
+			absEnd: number,
+			type: LqTokenType,
+			modifier?: LqTokenModifier
+		): void => {
 			const ti = typeIdx(type)
 			if (ti < 0 || absEnd <= absStart) return
 			let mod = 0

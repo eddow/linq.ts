@@ -24,4 +24,4 @@ See proposal.md Why. Current `QuerySource`/`SubQuerySource` in `packages/core/sr
 
 - [SQL dialect variance: `EXCEPT`/`INTERSECT`/`ROW_NUMBER` differ sqlite/pg/mysql] → Mitigation: sqlite-first, dialect matrix in docs, explicit unsupported errors.
 - [Set-op column shape mismatch] → Mitigation: require identical projected keys, throw otherwise.
-- [Breaking custom providers: new abstract members] → Mitigation: `BaseQuerySource` default throw with migration note; minor version bump.
+- [Breaking custom providers: new abstract members] → Mitigation: `AQuerySource` default throw with migration note; minor version bump.

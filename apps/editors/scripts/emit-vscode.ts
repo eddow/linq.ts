@@ -23,7 +23,10 @@ writeFileSync(
 // `getTextMateGrammar()`'s repository -- no literal match lists live here.
 const templateBody = expressionRules().map((r) => {
 	const entry = grammar.repository[r.name] as { match?: string } | undefined
-	return { match: entry?.match ?? r.match, name: (grammar.repository[r.name] as { name?: string })?.name ?? r.scope }
+	return {
+		match: entry?.match ?? r.match,
+		name: (grammar.repository[r.name] as { name?: string })?.name ?? r.scope,
+	}
 })
 const injection = {
 	name: `lq injection (${DEFAULT_TAG})`,

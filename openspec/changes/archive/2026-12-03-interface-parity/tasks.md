@@ -2,7 +2,7 @@
 
 ## 1. Element accessors
 
-- [x] 1.1 Extend `QuerySource`/`SubQuerySource`/`BaseQuerySource` with first/single/last/elementAt families incl. predicate overloads and verify `tsc --noEmit` passes
+- [x] 1.1 Extend `QuerySource`/`SubQuerySource`/`AQuerySource` with first/single/last/elementAt families incl. predicate overloads and verify `tsc --noEmit` passes
 - [x] 1.2 Implement Array short-circuiting scan (throw on empty/single-violation/out-of-range) and verify new `element.test.ts` passes
 - [x] 1.3 Lower Knex to LIMIT 1/2 + reversed-order last probes and verify one-statement `executedQueries` parity tests pass
 

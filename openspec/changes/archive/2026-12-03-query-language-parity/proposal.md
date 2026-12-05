@@ -6,7 +6,7 @@ Even with a complete expression compiler, the language surface is too small for 
 
 ## What Changes
 
-- Extend `QuerySource`/`SubQuerySource`/`BaseQuerySource` with `skip(n)`, `take(n)`, `distinct()`, `thenBy`/`thenByDescending` (or `orderBy` overload carrying prior keys), and document ordering-stability semantics.
+- Extend `QuerySource`/`SubQuerySource`/`AQuerySource` with `skip(n)`, `take(n)`, `distinct()`, `thenBy`/`thenByDescending` (or `orderBy` overload carrying prior keys), and document ordering-stability semantics.
 - Add `join` (inner + left) with key selectors and result selector across both Array and Knex providers.
 - Finish `parseGroupResult`: capture `key` references and `items.<agg|where|select>` subquery chains so grouped aggregations and filtered aggregates translate.
 - Implement Knex `limit/offset/distinct/orderBy-chain/join/groupBy-expression-keys` counterparts; Array versions execute in-memory with identical semantics.

@@ -19,8 +19,8 @@
  * diagnostics), owned by the follow-up.
  */
 
-import { parse } from 'acorn'
 import { markSourcePlaceholders, parseLqBody, sourcePlaceholderIndex } from '@linq.ts/lq/plugin'
+import { parse } from 'acorn'
 
 export interface LqTypeDiagnostic {
 	start: number
@@ -66,7 +66,7 @@ export function analyzeSingleFrom(body: string): {
 	if (froms.length !== 1) return null
 	if (parsed.clauses.some((c) => c.kind === 'join' || c.kind === 'group')) return null
 	const NUL = String.fromCharCode(0)
-	const fromText = froms[0].text.replace(new RegExp(NUL + '(\\d+)' + NUL, 'g'), '${$1}')
+	const fromText = froms[0].text.replace(new RegExp(`${NUL}(\\d+)${NUL}`, 'g'), '${$1}')
 	const m = fromText.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+)$/s)
 	if (!m) return null
 	const srcIdx = sourcePlaceholderIndex(m[2].trim().replace(/\$\{(\d+)\}/g, `${NUL}$1${NUL}`))
@@ -101,20 +101,29 @@ function checkFragment(
 	rangeVar: string,
 	elementProps: ElementProps,
 	clauseIndex: number,
-	kind: string,
+	kind: string
 ): string[] {
 	const errors: string[] = []
 	// Value-position placeholders lower to `0` (opaque + skipped): `!= 0`
 	// keeps the comparison parseable without flagging the placeholder.
 	const NUL = String.fromCharCode(0)
-	const lowered = fragment.replace(new RegExp(NUL + '\\d+' + NUL, 'g'), '0')
+	const lowered = fragment.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), '0')
 	let ast: unknown
 	try {
 		ast = parse(`(${lowered})`, { ecmaVersion: 2020 })
 	} catch {
 		return errors
 	}
-	const JS_GLOBALS = new Set(['Math', 'Number', 'String', 'Boolean', 'Date', 'JSON', 'Object', 'Array'])
+	const JS_GLOBALS = new Set([
+		'Math',
+		'Number',
+		'String',
+		'Boolean',
+		'Date',
+		'JSON',
+		'Object',
+		'Array',
+	])
 	const failUnknown = (name: string): string =>
 		`lq: clause ${clauseIndex} (${kind}) unknown range variable '${name}' (visible: ${rangeVar}) \u2014 check the spelling (join/group/let/second-from/into introduce new range variables): \`${fragment.trim()}\``
 	const literalKind = (node: { type?: string; value?: unknown }): string | null => {
@@ -147,7 +156,10 @@ function checkFragment(
 			const p = parent as { type?: string } | null
 			const isCalleeProp = p?.type === 'CallExpression'
 			if (base === rangeVar && !isCalleeProp) {
-				const prop = memberProp({ property: n.property, computed: (n as { computed?: boolean }).computed })
+				const prop = memberProp({
+					property: n.property,
+					computed: (n as { computed?: boolean }).computed,
+				})
 				if (prop !== null && !elementProps.has(prop) && !JS_GLOBALS.has(prop)) {
 					errors.push(failUnknown(`${rangeVar}.${prop}`))
 				}
@@ -182,7 +194,7 @@ function checkFragment(
 
 export function checkSingleFromTemplate(
 	body: string,
-	resolve: ElementResolver,
+	resolve: ElementResolver
 ): Array<{ clauseIndex: number; kind: string; message: string }> {
 	const plan = analyzeSingleFrom(body)
 	if (!plan) return []
