@@ -1,0 +1,24 @@
+<script lang="ts">
+import Code from '#lib/Code.svelte'
+import DocsNav from '#lib/DocsNav.svelte'
+import { codeHtml } from '#lib/snippets.gen.js'
+</script>
+
+<div class="breadcrumbs text-sm">
+	<ul>
+		<li><a href="/">Home</a></li>
+		<li><a href="/core/filtering">Core</a></li>
+		<li>Projection</li>
+	</ul>
+</div>
+
+<h1 class="text-4xl font-bold mt-2">Projection</h1>
+<p class="py-4 opacity-80">
+	<code>select</code> reshapes each row. Combine with <code>distinct</code> (value-equality via <code>stableKey</code>) to drop duplicates.
+</p>
+
+<Code snippet={codeHtml['core-projection']} />
+<DocsNav
+	next={{ href: '/core/ordering-paging', label: 'Ordering & paging' }}
+	related={[{ href: '/core/filtering', label: 'Filtering' }]}
+/>

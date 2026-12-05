@@ -1,0 +1,14 @@
+{
+  "packages": {
+    "@swelte/core": [
+      "swelte-core-swelte-overview",
+      "swelte-core-swelte-svelte5",
+      "swelte-core-swelte-sveltekit-delta",
+      "swelte-core-swelte-v-routes"
+    ],
+    "@swelte/ssr-qjs": [
+      "swelte-ssr-qjs-swelte-ssr-load"
+    ],
+    "@swelte/vvm": []
+  }
+}

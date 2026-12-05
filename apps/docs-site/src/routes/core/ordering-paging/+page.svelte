@@ -1,0 +1,24 @@
+<script lang="ts">
+import Code from '#lib/Code.svelte'
+import DocsNav from '#lib/DocsNav.svelte'
+import { codeHtml } from '#lib/snippets.gen.js'
+</script>
+
+<div class="breadcrumbs text-sm">
+	<ul>
+		<li><a href="/">Home</a></li>
+		<li><a href="/core/filtering">Core</a></li>
+		<li>Ordering & paging</li>
+	</ul>
+</div>
+
+<h1 class="text-4xl font-bold mt-2">Ordering & paging</h1>
+<p class="py-4 opacity-80">
+	<code>orderBy</code> / <code>orderByDescending</code> plus <code>thenBy*</code> for tiebreaks; <code>skip</code> / <code>take</code> page the ordered window.
+</p>
+
+<Code snippet={codeHtml['core-ordering']} />
+<DocsNav
+	next={{ href: '/core/joins', label: 'Joins' }}
+	related={[{ href: '/core/projection', label: 'Projection' }]}
+/>
