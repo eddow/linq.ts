@@ -103,11 +103,6 @@ export function expressionRules(): GrammarRule[] {
 
 export function getTextMateGrammar(): TextMateGrammar {
 	const rules = expressionRules()
-	const byName = (name: string): GrammarRule => {
-		const rule = rules.find((r) => r.name === name)
-		if (!rule) throw new Error(`missing grammar rule: ${name}`)
-		return rule
-	}
 	const repository: Record<string, unknown> = {}
 	for (const r of rules) {
 		repository[r.name] = { match: r.match, name: r.scope }

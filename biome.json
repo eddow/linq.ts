@@ -36,7 +36,8 @@
 			"suspicious": {
 				"noExplicitAny": "off",
 				"noDebugger": "error",
-				"noConsole": "info"
+				"noConsole": "info",
+				"noTemplateCurlyInString": "off"
 			},
 			"performance": {
 				"noAccumulatingSpread": "off"

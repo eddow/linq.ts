@@ -1,4 +1,8 @@
-import { range as coreRange, from as fromArray } from '@linq.ts/core'
+import {
+	DirectQuerySource,
+	range as coreRange,
+	from as fromArray,
+} from '@linq.ts/core'
 import { expect } from 'chai'
 import { arrayStaff, arrayUsers } from './parity-fixture'
 import { clearQueries, executedQueries, provider, type SalaryUser, type User } from './provider'
@@ -31,18 +35,13 @@ describe('query-language-parity: selectMany/groupJoin/generation/aggregates', ()
 		expect(executedQueries).to.have.length(1)
 		expect(executedQueries[0].sql).to.contain('1 = 0')
 	})
-	it('selectMany over in-memory nesting rejects on Knex, flattens on Array', async () => {
-		let err: unknown = null
-		try {
-			provider.from<User>('users').selectMany((_u) => ['a'] as unknown as never)
-		} catch (e) {
-			err = e
-		}
-		expect((err as Error).message).to.match(/selectMany/)
+	it('selectMany over in-memory nesting lives on the sync surface only', async () => {
+		const q = provider.from<User>('users') as unknown as Record<string, unknown>
+		expect(q['selectMany'], 'selectMany').to.equal(undefined)
 		const nested = [{ tags: ['a', 'b'] }, { tags: ['c'] }]
 		expect(
-			await fromArray(nested)
-				.selectMany((x) => x.tags)
+			new DirectQuerySource(nested, [])
+				.selectMany((x: { tags: string[] }) => x.tags)
 				.toArray()
 		).to.deep.equal(['a', 'b', 'c'])
 	})

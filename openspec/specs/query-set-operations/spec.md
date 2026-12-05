@@ -21,24 +21,24 @@ The system SHALL provide `concat(other)`, `union/intersect/except(other)` (value
 - **WHEN** running `from(users).union(new Set(more))`, `.intersect(genOf(more))`, `.except(new Set(more))` and the `By` variants
 - **THEN** results equal the array-`other` results; on the in-memory provider a `has`-bearing inner side is probed instead of scanned.
 
-### Requirement: Order-sensitive windows and reversal
-The system SHALL provide `reverse()`, `append/prepend(x)`, `skipWhile/takeWhile(pred)`, `skipLast/takeLast(n)`, `chunk(n)`, `zip(other, sel)` and indexed `where((x,i)=>...)` / `select((x,i)=>...)`.
+### Requirement: Order-sensitive windows live in-memory only
+The system SHALL provide `reverse()`, `skipWhile/takeWhile(pred)`, `skipLast/takeLast(n)`, `chunk(n)`, `zip(other, sel)` and indexed `where((x,i)=>...)` / `select((x,i)=>...)` on `SyncQuerySource` (in-memory only). SQL providers expose no stubs for these — they are absent from `QuerySource`.
 
-#### Scenario: Conditional window
+#### Scenario: Conditional window (memory)
 - **WHEN** running `orderBy(age).skipWhile(u => u.age < 30).takeWhile(u => u.age < 40)`
-- **THEN** both providers return the same contiguous window; Knex documents the multi-statement or window-function strategy when a single SELECT cannot express the predicate-dependent bound.
+- **THEN** the in-memory provider returns the contiguous window; Knex has no such method (compile error), not a runtime throw.
 
-#### Scenario: Indexed projection
+#### Scenario: Indexed projection (memory)
 - **WHEN** running `orderBy(age).select((u, i) => ({ rank: i, name: u.name }))`
-- **THEN** Array numbers rows in order and Knex either numbers via `ROW_NUMBER()` or rejects with an explicit unsupported message.
+- **THEN** the in-memory provider numbers rows in order; Knex has no such method. `ROW_NUMBER()` is explicit raw SQL, not a query op.
 
-### Requirement: Optional key comparer on keyed set ops and groupBy
-The system SHALL accept an optional `comparer?: (a: Key, b: Key) => boolean` on `distinctBy/unionBy/intersectBy/exceptBy` and `groupBy/aggregateBy`; Array uses it for key equality instead of `stableKey`, Knex rejects non-column keys as today and rejects `comparer` with an explicit unsupported error.
+#### Scenario: Ordered reversal (SQL)
+- **WHEN** running `orderBy(age).reverse()` on Knex
+- **THEN** the `ORDER BY` chain flips direction (one statement). Unordered `reverse()` has no relational meaning and lives on `SyncQuerySource` only.
 
-#### Scenario: Case-insensitive distinctBy
-- **WHEN** running `from(names).distinctBy(n => n, (a,b) => a.toLowerCase() === b.toLowerCase())`
-- **THEN** Array keeps the first row per case-folded key; Knex throws `comparer is not supported on Knex: materialize with toArray() first`.
+### Requirement: Keyed set operations use value equality, no custom comparer
+The system SHALL NOT accept a custom `comparer` on `distinctBy/unionBy/intersectBy/exceptBy` or `groupBy/aggregateBy` — key equality is value equality (`stableKey` in-memory, column equality in SQL). Case-insensitive matching is a key-expression concern (`LOWER(col)`), not a JS closure.
 
-#### Scenario: Default comparer unchanged
-- **WHEN** running existing `unionBy/intersectBy/exceptBy/distinctBy` without a comparer
-- **THEN** behavior is identical to today (`stableKey` equality; Knex single-statement path intact).
+#### Scenario: Keyed ops take plain keys
+- **WHEN** running `from(names).distinctBy(n => n)` or `unionBy(other, r => r.k)`
+- **THEN** both providers dedupe by key value; a second function argument is a type error, not a runtime `comparer is not supported` throw.

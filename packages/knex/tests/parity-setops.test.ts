@@ -1,4 +1,4 @@
-import { from as fromArray } from '@linq.ts/core'
+import { DirectQuerySource, from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
 import { arrayStaff, arrayUsers, sortRows } from './parity-fixture'
 import { clearQueries, executedQueries, provider, type SalaryUser, type User } from './provider'
@@ -95,28 +95,34 @@ describe('query-language-parity: set operations', () => {
 		).toArray()
 		expect(inter.map((r) => r.name).sort()).to.deep.equal(['Alice', 'Charlie'])
 	})
-	it('rejects predicate-bound windows identically on Knex while Array computes', async () => {
-		let err: unknown = null
-		try {
-			provider
-				.from<User>('users')
-				.orderBy((u) => u.age)
-				.skipWhile((u) => u.age < 30)
-		} catch (e) {
-			err = e
+	it('memory-only sequence ops are not part of the SQL surface', async () => {
+		// whereIndexed/selectIndexed/skipWhile/takeWhile/skipLast/takeLast/
+		// chunk/zip/append/prepend/selectMany live on SyncQuerySource
+		// (in-memory only) — Knex has no stubs for them, only real SQL errors
+		// where a relational equivalent exists (ofType guard, computed keys).
+		const q = provider.from<User>('users') as unknown as Record<string, unknown>
+		for (const op of [
+			'whereIndexed',
+			'selectIndexed',
+			'skipWhile',
+			'takeWhile',
+			'skipLast',
+			'takeLast',
+			'chunk',
+			'zip',
+			'append',
+			'prepend',
+			'selectMany',
+		]) {
+			expect(q[op], op).to.equal(undefined)
 		}
-		expect((err as Error).message).to.match(/skipWhile/)
-		const local = await fromArray(arrayUsers)
+		// `reverse` stays on QuerySource: ordered reversal flips the ORDER BY
+		// chain, it is not a positional op.
+		expect(typeof q.reverse).to.equal('function')
+		const local = new DirectQuerySource(arrayUsers, [])
 			.orderBy((u) => u.age)
 			.skipWhile((u) => u.age < 30)
 			.toArray()
 		expect(local.map((r) => r.name)).to.deep.equal(['Bob', 'Charlie'])
-		let err2: unknown = null
-		try {
-			provider.from<User>('users').selectIndexed((u, _i) => ({ n: u.name }))
-		} catch (e) {
-			err2 = e
-		}
-		expect((err2 as Error).message).to.match(/selectIndexed/)
 	})
 })

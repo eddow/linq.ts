@@ -1,6 +1,3 @@
-import { DirectQuerySource, MemQuerySource, empty, range, repeat } from './mem-linq'
-import { stableKey } from './query'
-import type { QueryProvider } from './query'
 import type {
 	CUD,
 	Match,
@@ -11,7 +8,16 @@ import type {
 	WriteTarget,
 } from './cud'
 import { ACud } from './cud'
-import type { IterableRoot, QuerySource } from './query'
+import {
+	DirectQuerySource,
+	empty,
+	MemQuerySource,
+	range,
+	repeat,
+	setDefaultMemOwner,
+} from './mem-linq'
+import type { IterableRoot, QueryProvider, QuerySource, SyncQuerySource } from './query'
+import { stableKey } from './query'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
 function cloneRow<Entry extends object>(row: Entry): Entry {
@@ -60,15 +66,107 @@ function resolvePatch<Entry extends object>(patch: Patch<Entry>, row: Entry): Pa
 }
 
 /**
+ * Materialize a merge source once, before the target mutates. Accepts any
+ * enumerable query source (memory roots, derived views, other providers'
+ * sync sources, or async sources resolved via `toArray`); anything else is
+ * rejected before the target changes.
+ */
+async function materializeMergeSource<Source>(source: QuerySource<Source>): Promise<Source[]> {
+	if (source == null || typeof (source as QuerySource<Source>).toArray !== 'function') {
+		throw new Error('mergeFrom source must be a query source with toArray().')
+	}
+	const sync = (source as unknown as { syncSource?: SyncQuerySource<Source> }).syncSource
+	const raw: unknown =
+		sync !== undefined ? sync.toArray() : await (source as QuerySource<Source>).toArray()
+	if (
+		typeof raw === 'string' ||
+		raw == null ||
+		typeof (raw as Iterable<Source>)[Symbol.iterator] !== 'function'
+	) {
+		throw new Error('mergeFrom source must be enumerable before changing the target.')
+	}
+	return [...(raw as Iterable<Source>)].map((row) => cloneRow(row as object) as Source)
+}
+
+/** A merged source row paired with its target index (`-1` = no target match). */
+interface MergePlan<Target extends object> {
+	sourceIndex: number
+	targetIndex: number
+	patch: Partial<Target> | null
+	insert: Target | null
+}
+
+/**
+ * Pair each source row with at most one target row and each target row with at
+ * most one source row, computing actions on clones. Throws before mutation on
+ * duplicate matches or action errors, so the caller can leave the target
+ * untouched.
+ */
+function planMerge<Target extends object, Source>(
+	targetRows: readonly Target[],
+	sourceRows: readonly Source[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+): MergePlan<Target>[] {
+	if (typeof command.match !== 'function') {
+		throw new Error('mergeFrom match must be a (target, source) predicate.')
+	}
+	if (command.whenMatched == null && command.whenNotMatched == null) {
+		throw new Error('mergeFrom requires whenMatched and/or whenNotMatched.')
+	}
+	const match = command.match
+	const snapSource = (row: Source): Source => cloneRow(row as object) as Source
+	const plan: MergePlan<Target>[] = sourceRows.map((source, sourceIndex) => {
+		const sourceSnap = snapSource(source)
+		let targetIndex = -1
+		for (let t = 0; t < targetRows.length; t++) {
+			const hit: boolean = match(cloneRow(targetRows[t]), snapSource(sourceSnap))
+			if (!hit) continue
+			if (targetIndex !== -1) {
+				throw new Error(
+					`mergeFrom source row ${sourceIndex} matches multiple target rows; refusing to change the target.`
+				)
+			}
+			targetIndex = t
+		}
+		if (targetIndex === -1) {
+			if (command.whenNotMatched == null) {
+				return { sourceIndex, targetIndex, patch: null, insert: null }
+			}
+			const insert = cloneRow(command.whenNotMatched(snapSource(sourceSnap)))
+			return { sourceIndex, targetIndex, patch: null, insert }
+		}
+		if (command.whenMatched == null) {
+			return { sourceIndex, targetIndex, patch: null, insert: null }
+		}
+		const patch = definedPatch(
+			command.whenMatched(cloneRow(targetRows[targetIndex]), snapSource(sourceSnap))
+		)
+		return { sourceIndex, targetIndex, patch, insert: null }
+	})
+	const claimed = new Map<number, number>()
+	for (const step of plan) {
+		if (step.targetIndex === -1) continue
+		const prior = claimed.get(step.targetIndex)
+		if (prior !== undefined) {
+			throw new Error(
+				`mergeFrom target row ${step.targetIndex} matches multiple source rows (${prior} and ${step.sourceIndex}); refusing to change the target.`
+			)
+		}
+		claimed.set(step.targetIndex, step.sourceIndex)
+	}
+	return plan
+}
+
+/**
  * In-place command runner over `rows` (live collection or staged copy).
  * Matches and function patches are computed before any mutation, so callback
  * errors and `expected: 'one'` rejections leave the collection untouched.
  * Always returns the affected snapshots; callers derive the count via `.length`.
  */
-function runArrayDirect<Entry extends object>(
-	rows: Entry[],
-	command: WriteCommand<Entry>
-): readonly Entry[] {
+function runArrayDirect<Target extends object, Source>(
+	rows: Target[],
+	command: WriteCommand<Target, Source>
+): Promise<readonly Target[]> | readonly Target[] {
 	switch (command.kind) {
 		case 'insert': {
 			const stored = command.rows.map(cloneRow)
@@ -116,17 +214,56 @@ function runArrayDirect<Entry extends object>(
 			rows.push(stored)
 			return [cloneRow(stored)]
 		}
+		case 'mergeFrom': {
+			return runArrayMerge(rows, command)
+		}
 	}
 }
 
+/**
+ * Merge a materialized source into an array target. The source is read once
+ * before any mutation; matches and actions are fully computed before the
+ * array changes, so any failure leaves the array untouched. Updates preserve
+ * target order, inserts append in source order, and affected snapshots return
+ * in source order.
+ */
+async function runArrayMerge<Target extends object, Source>(
+	rows: Target[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+): Promise<readonly Target[]> {
+	const sourceRows = await materializeMergeSource(command.source)
+	const targetSnaps = rows.map(cloneRow)
+	const plan = planMerge(targetSnaps, sourceRows, command)
+	const affected: Target[] = []
+	for (const step of plan) {
+		if (step.targetIndex === -1) {
+			if (step.insert !== null) affected.push(cloneRow(step.insert))
+			continue
+		}
+		if (step.patch !== null) {
+			Object.assign(targetSnaps[step.targetIndex], step.patch)
+			affected.push(cloneRow(targetSnaps[step.targetIndex]))
+		}
+	}
+	for (const step of plan) {
+		if (step.targetIndex !== -1 && step.patch !== null) {
+			Object.assign(rows[step.targetIndex], step.patch)
+		}
+	}
+	for (const step of plan) {
+		if (step.targetIndex === -1 && step.insert !== null) rows.push(cloneRow(step.insert))
+	}
+	return affected.map(cloneRow)
+}
+
 /** Set-native command runner: mutates the live `Set` directly, no array round-trip. */
-function runSetDirect<Entry extends object>(
-	rows: Set<Entry>,
-	command: WriteCommand<Entry>
-): readonly Entry[] {
-	const scan = (match: Match<Entry>): Entry[] => {
+function runSetDirect<Target extends object, Source>(
+	rows: Set<Target>,
+	command: WriteCommand<Target, Source>
+): Promise<readonly Target[]> | readonly Target[] {
+	const scan = (match: Match<Target>): Target[] => {
 		const predicate = toArrayPredicate(match)
-		const matched: Entry[] = []
+		const matched: Target[] = []
 		for (const row of rows) {
 			if (predicate(row)) matched.push(row)
 		}
@@ -167,67 +304,125 @@ function runSetDirect<Entry extends object>(
 			rows.add(stored)
 			return [cloneRow(stored)]
 		}
+		case 'mergeFrom': {
+			return runSetMerge(rows, command)
+		}
 	}
+}
+
+/**
+ * Merge a materialized source into a Set target. Works from an ordered
+ * snapshot: matched members are patched in place only after the full plan
+ * succeeds, inserts are added in source order, and affected snapshots return
+ * in source order.
+ */
+async function runSetMerge<Target extends object, Source>(
+	rows: Set<Target>,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+): Promise<readonly Target[]> {
+	const sourceRows = await materializeMergeSource(command.source)
+	const members = [...rows]
+	const memberSnaps = members.map(cloneRow)
+	const plan = planMerge(memberSnaps, sourceRows, command)
+	const affected: Target[] = []
+	for (const step of plan) {
+		if (step.targetIndex === -1) {
+			if (step.insert !== null) affected.push(cloneRow(step.insert))
+			continue
+		}
+		if (step.patch !== null) {
+			Object.assign(memberSnaps[step.targetIndex], step.patch)
+			affected.push(cloneRow(memberSnaps[step.targetIndex]))
+		}
+	}
+	members.forEach((member, index) => {
+		Object.assign(member, memberSnaps[index])
+	})
+	for (const step of plan) {
+		if (step.targetIndex === -1 && step.insert !== null) rows.add(cloneRow(step.insert))
+	}
+	return affected.map(cloneRow)
 }
 
 /** Backing collection for a writable memory root: a live array or `Set`. */
 export type MemHandle<Entry extends object = object> = Entry[] | Set<Entry>
 
 /** Dispatch to the array or Set runner based on the backing collection. */
-function runDirect<Entry extends object>(
-	target: MemHandle<Entry>,
-	command: WriteCommand<Entry>
-): readonly Entry[] {
+function runDirect<Target extends object, Source>(
+	target: MemHandle<Target>,
+	command: WriteCommand<Target, Source>
+): Promise<readonly Target[]> | readonly Target[] {
 	if (target instanceof Set) return runSetDirect(target, command)
 	return runArrayDirect(target, command)
 }
 
 /** Writable memory root with query behavior inherited directly. */
-export class MemCrudSource<Entry extends object> extends MemQuerySource<Entry> implements WriteTarget<Entry, MemHandle> {
+export class MemCrudSource<Entry extends object>
+	extends MemQuerySource<Entry>
+	implements WriteTarget<Entry, MemHandle>
+{
 	readonly handle: MemHandle<Entry>
-	constructor(readonly owner: CUD<MemHandle>, rows: MemHandle<Entry>) {
-		super(new DirectQuerySource(rows))
+	constructor(rows: MemHandle<Entry>, owner?: CUD<MemHandle>) {
+		super(new DirectQuerySource(rows, [], owner))
 		this.handle = rows
 	}
-	get rows(): MemHandle<Entry> { return this.handle }
+	get rows(): MemHandle<Entry> {
+		return this.handle
+	}
 }
 
 /** In-memory write executor. `owner` is itself; `table(rows)` wraps a live array. */
-export class MemCrudProvider extends ACud<MemHandle> implements QueryProvider, TransactionalCUD<MemHandle> {
+export class MemCrudProvider
+	extends ACud<MemHandle>
+	implements QueryProvider, TransactionalCUD<MemHandle>
+{
 	private static readonly shared = new MemCrudProvider()
-	static instance(): MemCrudProvider { return MemCrudProvider.shared }
-	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> { return MemQuerySource.from(source) }
-	range(start: number, count: number): QuerySource<number> { return range(start, count) }
-	repeat<Entry>(value: Entry, count: number): QuerySource<Entry> { return repeat(value, count) }
-	empty<Entry>(): QuerySource<Entry> { return empty<Entry>() }
+	static instance(): MemCrudProvider {
+		return MemCrudProvider.shared
+	}
+	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+		return MemQuerySource.from(source, this.owner)
+	}
+	range(start: number, count: number): QuerySource<number> {
+		return range(start, count, this.owner)
+	}
+	repeat<Entry>(value: Entry, count: number): QuerySource<Entry> {
+		return repeat(value, count, this.owner)
+	}
+	empty<Entry>(): QuerySource<Entry> {
+		return empty<Entry>(this.owner)
+	}
 	get owner(): CUD<MemHandle> {
 		return this
 	}
 	table<Entry extends object>(rows: MemHandle<Entry>): MemCrudSource<Entry> {
-		return new MemCrudSource<Entry>(this, rows)
+		return new MemCrudSource<Entry>(rows, this)
 	}
 	beginTransaction(): Promise<MemTransaction> {
 		return Promise.resolve(new MemTransaction(this))
 	}
-	protected doExecute<Entry extends object>(
-		target: WriteTarget<Entry, MemHandle>,
-		command: WriteCommand<Entry>,
+	protected async doExecute<Target extends object, Source>(
+		target: WriteTarget<Target, MemHandle>,
+		command: WriteCommand<Target, Source>,
 		result: 'count'
 	): Promise<number>
-	protected doExecute<Entry extends object>(
-		target: WriteTarget<Entry, MemHandle>,
-		command: WriteCommand<Entry>,
+	protected async doExecute<Target extends object, Source>(
+		target: WriteTarget<Target, MemHandle>,
+		command: WriteCommand<Target, Source>,
 		result: 'rows'
-	): Promise<readonly Entry[]>
-	protected doExecute<Entry extends object>(
-		target: WriteTarget<Entry, MemHandle>,
-		command: WriteCommand<Entry>,
+	): Promise<readonly Target[]>
+	protected async doExecute<Target extends object, Source>(
+		target: WriteTarget<Target, MemHandle>,
+		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
-	): Promise<number | readonly Entry[]> {
-		const rows = runDirect(target.handle as Entry[] | Set<Entry>, command)
-		return Promise.resolve(result === 'count' ? rows.length : rows)
+	): Promise<number | readonly Target[]> {
+		const rows = await runDirect(target.handle as Target[] | Set<Target>, command)
+		return result === 'count' ? rows.length : rows
 	}
 }
+
+// Share provenance between provider factories and free `from()` roots.
+setDefaultMemOwner(MemCrudProvider.instance())
 
 /** Staged in-memory transaction sharing the parent owner; commit swaps copies in place. */
 export class MemTransaction extends ACud<MemHandle> implements Transaction<MemHandle> {
@@ -244,9 +439,11 @@ export class MemTransaction extends ACud<MemHandle> implements Transaction<MemHa
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if (target.owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
-		return MemQuerySource.from(this.stagingFor(target) as IterableRoot<Entry>)
+		return MemQuerySource.from(this.stagingFor(target) as IterableRoot<Entry>, this.owner)
 	}
-	private stagingFor<Entry extends object>(target: WriteTarget<Entry, MemHandle>): Entry[] | Set<Entry> {
+	private stagingFor<Entry extends object>(
+		target: WriteTarget<Entry, MemHandle>
+	): Entry[] | Set<Entry> {
 		const live = target.handle
 		let copy = this.staged.get(live) as Entry[] | Set<Entry> | undefined
 		if (!copy) {
@@ -257,25 +454,25 @@ export class MemTransaction extends ACud<MemHandle> implements Transaction<MemHa
 		}
 		return copy
 	}
-	protected doExecute<Entry extends object>(
-		t: WriteTarget<Entry, MemHandle>,
-		c: WriteCommand<Entry>,
+	protected doExecute<Target extends object, Source>(
+		t: WriteTarget<Target, MemHandle>,
+		c: WriteCommand<Target, Source>,
 		r: 'count'
 	): Promise<number>
-	protected doExecute<Entry extends object>(
-		t: WriteTarget<Entry, MemHandle>,
-		c: WriteCommand<Entry>,
+	protected doExecute<Target extends object, Source>(
+		t: WriteTarget<Target, MemHandle>,
+		c: WriteCommand<Target, Source>,
 		r: 'rows'
-	): Promise<readonly Entry[]>
-	protected doExecute<Entry extends object>(
-		t: WriteTarget<Entry, MemHandle>,
-		c: WriteCommand<Entry>,
+	): Promise<readonly Target[]>
+	protected async doExecute<Target extends object, Source>(
+		t: WriteTarget<Target, MemHandle>,
+		c: WriteCommand<Target, Source>,
 		r: 'count' | 'rows'
-	): Promise<number | readonly Entry[]> {
+	): Promise<number | readonly Target[]> {
 		if (this.settled)
 			return Promise.reject(new Error('Transaction has already been committed or rolled back.'))
-		const rows = runDirect(this.stagingFor(t), c)
-		return Promise.resolve(r === 'count' ? rows.length : rows)
+		const rows = await runDirect(this.stagingFor(t), c)
+		return r === 'count' ? rows.length : rows
 	}
 	async commit(): Promise<void> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')

@@ -8,6 +8,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'generated', 'vscode-lq')
 
 function fail(msg: string): never {
+	// biome-ignore lint/suspicious/noConsole: CLI script — stderr is the failure signal.
 	console.error(msg)
 	process.exit(1)
 }
@@ -122,4 +123,5 @@ if (!injectionSecond.includes('(?!')) {
 		'stale editor vscode-lq artifact (missing multi-line generics rule) — run emit:vscode in apps/editors'
 	)
 }
+// biome-ignore lint/suspicious/noConsole: CLI script — stdout success marker for CI logs.
 console.log('grammars fresh')

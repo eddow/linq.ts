@@ -105,36 +105,4 @@ describe('linq-parity-gaps: core provider', () => {
 		expect(await from([1, 2, 3]).orderDescending().toArray()).to.deep.equal([3, 2, 1])
 		expect(await from(['b', 'a']).order().toArray()).to.deep.equal(['a', 'b'])
 	})
-
-	it('comparer-aware keyed ops honor custom equality', async () => {
-		const ci = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
-		expect(
-			await from(['A', 'a', 'B'])
-				.distinctBy((s) => s, ci)
-				.toArray()
-		).to.deep.equal(['A', 'B'])
-		expect(
-			await from([{ k: 'A', v: 1 }])
-				.unionBy([{ k: 'a', v: 2 }], (r) => r.k, ci)
-				.toArray()
-		).to.deep.equal([{ k: 'A', v: 1 }])
-		expect(
-			await from([{ k: 'A' }])
-				.intersectBy([{ k: 'a' }], (r) => r.k, ci)
-				.toArray()
-		).to.deep.equal([{ k: 'A' }])
-		expect(
-			await from([{ k: 'A' }])
-				.exceptBy([{ k: 'a' }], (r) => r.k, ci)
-				.toArray()
-		).to.deep.equal([])
-		const grouped = await from(['A', 'a', 'B'])
-			.groupBy(
-				(s) => s,
-				(k, g) => ({ key: k, count: g.count() }),
-				ci
-			)
-			.toArray()
-		expect(grouped).to.have.length(2)
-	})
 })

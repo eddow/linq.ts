@@ -141,28 +141,7 @@ describe('linq-parity-gaps: knex provider', () => {
 		expect(local).to.deep.equal([1, 2, 3])
 	})
 
-	it('comparer and untranslatable ofType guards reject explicitly', async () => {
-		let err: unknown = null
-		try {
-			provider.from<User>('users').distinctBy(
-				(u) => u.name,
-				(a, b) => a.toLowerCase() === b.toLowerCase()
-			)
-		} catch (e) {
-			err = e
-		}
-		expect((err as Error)?.message).to.match(/comparer is not supported on Knex/)
-		let err2: unknown = null
-		try {
-			provider.from<User>('users').unionBy(
-				provider.from<User>('users'),
-				(u) => u.id,
-				(a, b) => a === b
-			)
-		} catch (e) {
-			err2 = e
-		}
-		expect((err2 as Error)?.message).to.match(/comparer is not supported on Knex/)
+	it('untranslatable ofType guards reject explicitly', async () => {
 		let err3: unknown = null
 		try {
 			const evil = 'x'
@@ -171,12 +150,5 @@ describe('linq-parity-gaps: knex provider', () => {
 			err3 = e
 		}
 		expect((err3 as Error)?.message).to.match(/ofType.*not translatable on Knex/)
-		const local = await fromArray(['A', 'a', 'B'])
-			.distinctBy(
-				(s) => s,
-				(a, b) => a.toLowerCase() === b.toLowerCase()
-			)
-			.toArray()
-		expect(local).to.deep.equal(['A', 'B'])
 	})
 })

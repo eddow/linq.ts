@@ -42,15 +42,6 @@ export class LqSyntaxError extends Error {
 	}
 }
 
-function fail(index: number, kind: string, fragment: string, message: string): never {
-	throw new LqSyntaxError(
-		index,
-		kind,
-		fragment,
-		`lq: clause ${index} (${kind}) ${message}: \`${fragment.trim()}\``
-	)
-}
-
 function isIdentChar(ch: string): boolean {
 	return /[A-Za-z0-9_]/.test(ch)
 }

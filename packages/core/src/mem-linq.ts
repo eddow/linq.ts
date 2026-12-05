@@ -17,6 +17,17 @@ import {
 
 export { assertIterableRoot, type IterableRoot, stableKey } from './query'
 
+/**
+ * Default owner token for free in-memory roots (`from()`/`range`/`repeat`/`empty`).
+ * Overwritten by `mem.ts` once `MemCrudProvider` loads so every free factory
+ * shares provenance with the shared memory provider without a module cycle.
+ */
+export let defaultMemOwner: object = {}
+/** @internal Bound by `mem.ts` at module load; not part of the public API. */
+export function setDefaultMemOwner(owner: object): void {
+	defaultMemOwner = owner
+}
+
 type ArrayOp<Entry> =
 	| { kind: 'where'; predicate: (entry: Entry) => boolean }
 	| { kind: 'whereIndexed'; predicate: (entry: Entry, index: number) => boolean }
@@ -24,7 +35,7 @@ type ArrayOp<Entry> =
 	| { kind: 'skip'; n: number }
 	| { kind: 'take'; n: number }
 	| { kind: 'distinct' }
-	| { kind: 'distinctBy'; key: (entry: Entry) => unknown; comparer?: (a: any, b: any) => boolean }
+	| { kind: 'distinctBy'; key: (entry: Entry) => unknown }
 	| { kind: 'skipWhile'; predicate: (entry: Entry) => boolean }
 	| { kind: 'takeWhile'; predicate: (entry: Entry) => boolean }
 	| { kind: 'reverse' }
@@ -122,33 +133,15 @@ function* mapIndexedStage<Entry, Output>(
 	}
 }
 
-function keyEquals<Key>(
-	comparer: ((a: Key, b: Key) => boolean) | undefined
-): (a: Key, b: Key) => boolean {
-	if (comparer) return comparer
-	return (a, b) => stableKey(a) === stableKey(b)
-}
-
 function* distinctByStage<Entry>(
 	source: Iterable<Entry>,
-	key: (entry: Entry) => unknown,
-	comparer?: (a: any, b: any) => boolean
+	key: (entry: Entry) => unknown
 ): Generator<Entry> {
-	if (!comparer) {
-		const seen = new Set<string>()
-		for (const row of source) {
-			const k = stableKey(key(row))
-			if (seen.has(k)) continue
-			seen.add(k)
-			yield row
-		}
-		return
-	}
-	const seenKeys: unknown[] = []
+	const seen = new Set<string>()
 	for (const row of source) {
-		const k = key(row)
-		if (seenKeys.some((s) => comparer(s, k))) continue
-		seenKeys.push(k)
+		const k = stableKey(key(row))
+		if (seen.has(k)) continue
+		seen.add(k)
 		yield row
 	}
 }
@@ -288,10 +281,14 @@ function keySet<Entry>(other: SyncQuerySource<Entry> | IterableRoot<Entry>): Set
  * `range/repeat/empty` are re-iterable by construction (fresh iterator per pull).
  */
 export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
+	readonly owner: object
 	constructor(
 		private root: Iterable<Entry>,
-		private ops: ArrayOp<Entry>[] = []
-	) {}
+		private ops: ArrayOp<Entry>[] = [],
+		owner?: object
+	) {
+		this.owner = owner ?? defaultMemOwner
+	}
 	/** The in-memory root, for provider introspection/CUD discrimination. */
 	get rootRef(): Iterable<Entry> {
 		return this.root
@@ -300,7 +297,7 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		yield* this.execute()
 	}
 	private cloneWithOp(op: ArrayOp<Entry>): DirectQuerySource<Entry> {
-		return new DirectQuerySource<Entry>(this.root, [...this.ops, op])
+		return new DirectQuerySource<Entry>(this.root, [...this.ops, op], this.owner)
 	}
 	private execute(): Iterable<Entry> {
 		let current: Iterable<Entry> = this.root
@@ -326,7 +323,7 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 					current = whereIndexedStage(upstream, op.predicate)
 					break
 				case 'distinctBy':
-					current = distinctByStage(upstream, op.key, op.comparer)
+					current = distinctByStage(upstream, op.key)
 					break
 				case 'defaultIfEmpty':
 					current = defaultIfEmptyStage(upstream, op.dft, op.hasDefault)
@@ -373,12 +370,12 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		function* mapped(): Generator<Output> {
 			for (const row of upstream) yield selector(row)
 		}
-		return new DirectQuerySource<Output>(mapped())
+		return new DirectQuerySource<Output>(mapped(), [], this.owner)
 	}
 	selectIndexed<Output>(
 		selector: (entry: Entry, index: number) => Output
 	): SyncQuerySource<Output> {
-		return new DirectQuerySource<Output>(mapIndexedStage(this.execute(), selector))
+		return new DirectQuerySource<Output>(mapIndexedStage(this.execute(), selector), [], this.owner)
 	}
 	toArray(): Entry[] {
 		return [...this.execute()]
@@ -501,46 +498,31 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 				}
 			}
 		}
-		return new DirectQuerySource<Entry>(gen())
+		return new DirectQuerySource<Entry>(gen(), [], this.owner)
 	}
 	unionBy<Key>(
 		other: SyncQuerySource<Entry> | IterableRoot<Entry>,
-		keySelector: (entry: Entry) => Key,
-		comparer?: (a: Key, b: Key) => boolean
+		keySelector: (entry: Entry) => Key
 	): SyncQuerySource<Entry> {
 		const self = this
 		function* gen(): Generator<Entry> {
-			const eq = keyEquals(comparer)
-			const seenKeys: Key[] = []
 			const seenRows = new Set<string>()
 			// Outer rows first (deduped).
 			for (const row of self.execute()) {
-				const k = keySelector(row)
-				if (comparer) {
-					if (seenKeys.some((s) => eq(s, k))) continue
-					seenKeys.push(k)
-				} else {
-					const hk = stableKey(k)
-					if (seenRows.has(hk)) continue
-					seenRows.add(hk)
-				}
+				const hk = stableKey(keySelector(row))
+				if (seenRows.has(hk)) continue
+				seenRows.add(hk)
 				yield row
 			}
 			// Then inner rows whose key hasn't been seen.
 			for (const row of toRows(other)) {
-				const k = keySelector(row)
-				if (comparer) {
-					if (seenKeys.some((s) => eq(s, k))) continue
-					seenKeys.push(k)
-				} else {
-					const hk = stableKey(k)
-					if (seenRows.has(hk)) continue
-					seenRows.add(hk)
-				}
+				const hk = stableKey(keySelector(row))
+				if (seenRows.has(hk)) continue
+				seenRows.add(hk)
 				yield row
 			}
 		}
-		return new DirectQuerySource<Entry>(gen())
+		return new DirectQuerySource<Entry>(gen(), [], this.owner)
 	}
 	intersect(other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
 		const self = this
@@ -559,39 +541,28 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 				}
 			}
 		}
-		return new DirectQuerySource<Entry>(gen())
+		return new DirectQuerySource<Entry>(gen(), [], this.owner)
 	}
 	intersectBy<Key>(
 		other: SyncQuerySource<Entry> | IterableRoot<Entry>,
-		keySelector: (entry: Entry) => Key,
-		comparer?: (a: Key, b: Key) => boolean
+		keySelector: (entry: Entry) => Key
 	): SyncQuerySource<Entry> {
 		const self = this
 		function* gen(): Generator<Entry> {
-			// `has`-probe path (no-comparer): hash inner keys once, probe O(1)
+			// `has`-probe path: hash inner keys once, probe O(1)
 			// per outer row instead of scanning (native `Set.has` alone would be
 			// reference-equality; `stableKey` space keeps value-equality).
-			const innerKeys = comparer
-				? null
-				: new Set(toRows(other).map((r) => stableKey(keySelector(r))))
-			const others = comparer ? toRows(other).map((r) => keySelector(r)) : null
-			const eq = keyEquals(comparer)
-			const seenKeys: Key[] = []
+			const innerKeys = new Set(toRows(other).map((r) => stableKey(keySelector(r))))
 			const seen = new Set<string>()
 			for (const row of self.execute()) {
-				const k = keySelector(row)
-				const hit = comparer
-					? (others as Key[]).some((o) => eq(o, k))
-					: (innerKeys as Set<string>).has(stableKey(k))
-				const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
-				if (hit && !dup) {
-					if (comparer) seenKeys.push(k)
-					else seen.add(stableKey(k))
+				const hk = stableKey(keySelector(row))
+				if (innerKeys.has(hk) && !seen.has(hk)) {
+					seen.add(hk)
 					yield row
 				}
 			}
 		}
-		return new DirectQuerySource<Entry>(gen())
+		return new DirectQuerySource<Entry>(gen(), [], this.owner)
 	}
 	except(other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
 		const self = this
@@ -606,48 +577,33 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 				}
 			}
 		}
-		return new DirectQuerySource<Entry>(gen())
+		return new DirectQuerySource<Entry>(gen(), [], this.owner)
 	}
 	exceptBy<Key>(
 		other: SyncQuerySource<Entry> | IterableRoot<Entry>,
-		keySelector: (entry: Entry) => Key,
-		comparer?: (a: Key, b: Key) => boolean
+		keySelector: (entry: Entry) => Key
 	): SyncQuerySource<Entry> {
 		const self = this
 		function* gen(): Generator<Entry> {
-			// `has`-probe path (no-comparer): hash inner keys once, probe O(1)
+			// `has`-probe path: hash inner keys once, probe O(1)
 			// per outer row instead of scanning (native `Set.has` alone would be
 			// reference-equality; `stableKey` space keeps value-equality).
-			const innerKeys = comparer
-				? null
-				: new Set(toRows(other).map((r) => stableKey(keySelector(r))))
-			const others = comparer ? toRows(other).map((r) => keySelector(r)) : null
-			const eq = keyEquals(comparer)
-			const seenKeys: Key[] = []
+			const innerKeys = new Set(toRows(other).map((r) => stableKey(keySelector(r))))
 			const seen = new Set<string>()
 			for (const row of self.execute()) {
-				const k = keySelector(row)
-				const hit = comparer
-					? (others as Key[]).some((o) => eq(o, k))
-					: (innerKeys as Set<string>).has(stableKey(k))
-				const dup = comparer ? seenKeys.some((sv) => eq(sv, k)) : seen.has(stableKey(k))
-				if (!hit && !dup) {
-					if (comparer) seenKeys.push(k)
-					else seen.add(stableKey(k))
+				const hk = stableKey(keySelector(row))
+				if (!innerKeys.has(hk) && !seen.has(hk)) {
+					seen.add(hk)
 					yield row
 				}
 			}
 		}
-		return new DirectQuerySource<Entry>(gen())
+		return new DirectQuerySource<Entry>(gen(), [], this.owner)
 	}
-	distinctBy<Key>(
-		keySelector: (entry: Entry) => Key,
-		comparer?: (a: Key, b: Key) => boolean
-	): SyncQuerySource<Entry> {
+	distinctBy<Key>(keySelector: (entry: Entry) => Key): SyncQuerySource<Entry> {
 		return this.cloneWithOp({
 			kind: 'distinctBy',
 			key: keySelector as (entry: Entry) => unknown,
-			comparer: comparer as ((a: any, b: any) => boolean) | undefined,
 		})
 	}
 	reverse(): SyncQuerySource<Entry> {
@@ -686,7 +642,7 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 			}
 		}
 		if (cur.length > 0) out.push(cur)
-		return new DirectQuerySource<Entry[]>(out)
+		return new DirectQuerySource<Entry[]>(out, [], this.owner)
 	}
 	zip<Other, Result>(
 		other: SyncQuerySource<Other> | IterableRoot<Other>,
@@ -700,8 +656,14 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 			if (n.done) break
 			out.push(selector(n.value, y))
 		}
-		return new DirectQuerySource<Result>(out)
+		return new DirectQuerySource<Result>(out, [], this.owner)
 	}
+	/**
+	 * Sync-only (`SyncQuerySource`): in-memory flat-map over a nested collection
+	 * per row (`x.tags`). No relational form — the ORM equivalent is `join`
+	 * (correlated) or `groupJoin` (grouped). Reach it via `syncSource`, or
+	 * materialize first.
+	 */
 	selectMany<Output>(
 		selector: (entry: Entry) => SyncQuerySource<Output> | Output[] | Iterable<Output>
 	): SyncQuerySource<Output> {
@@ -713,7 +675,7 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 				yield* it
 			}
 		}
-		return new DirectQuerySource<Output>(flat(this))
+		return new DirectQuerySource<Output>(flat(this), [], this.owner)
 	}
 	groupJoin<Inner, Key, Result>(
 		inner: SyncQuerySource<Inner> | IterableRoot<Inner>,
@@ -733,41 +695,51 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 			}
 			for (const o of self.execute()) {
 				const grp = index.get(stableKey(outerKey(o))) ?? []
-				yield result(o, new DirectQuerySource<Inner>(grp))
+				yield result(o, new DirectQuerySource<Inner>(grp, [], self.owner))
 			}
 		}
-		return new DirectQuerySource<Result>(gen())
+		return new DirectQuerySource<Result>(gen(), [], this.owner)
 	}
 	orderBy(selector: (entry: Entry) => any): SyncQuerySource<Entry> {
 		const kept = this.ops.filter((op) => op.kind !== 'order')
-		return new DirectQuerySource<Entry>(this.root, [
-			...kept,
-			{ kind: 'order', orders: [{ selector, direction: 'asc' }] },
-		])
+		return new DirectQuerySource<Entry>(
+			this.root,
+			[...kept, { kind: 'order', orders: [{ selector, direction: 'asc' }] }],
+			this.owner
+		)
 	}
 	orderByDescending(selector: (entry: Entry) => any): SyncQuerySource<Entry> {
 		const kept = this.ops.filter((op) => op.kind !== 'order')
-		return new DirectQuerySource<Entry>(this.root, [
-			...kept,
-			{ kind: 'order', orders: [{ selector, direction: 'desc' }] },
-		])
+		return new DirectQuerySource<Entry>(
+			this.root,
+			[...kept, { kind: 'order', orders: [{ selector, direction: 'desc' }] }],
+			this.owner
+		)
 	}
 	thenBy(selector: (entry: Entry) => any): SyncQuerySource<Entry> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
-			return new DirectQuerySource<Entry>(this.root, [
-				...this.ops.slice(0, -1),
-				{ kind: 'order', orders: [...last.orders, { selector, direction: 'asc' }] },
-			])
+			return new DirectQuerySource<Entry>(
+				this.root,
+				[
+					...this.ops.slice(0, -1),
+					{ kind: 'order', orders: [...last.orders, { selector, direction: 'asc' }] },
+				],
+				this.owner
+			)
 		return this.cloneWithOp({ kind: 'order', orders: [{ selector, direction: 'asc' }] })
 	}
 	thenByDescending(selector: (entry: Entry) => any): SyncQuerySource<Entry> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
-			return new DirectQuerySource<Entry>(this.root, [
-				...this.ops.slice(0, -1),
-				{ kind: 'order', orders: [...last.orders, { selector, direction: 'desc' }] },
-			])
+			return new DirectQuerySource<Entry>(
+				this.root,
+				[
+					...this.ops.slice(0, -1),
+					{ kind: 'order', orders: [...last.orders, { selector, direction: 'desc' }] },
+				],
+				this.owner
+			)
 		return this.cloneWithOp({ kind: 'order', orders: [{ selector, direction: 'desc' }] })
 	}
 	skip(n: number): SyncQuerySource<Entry> {
@@ -805,67 +777,45 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 				} else if (mode === 'left') yield result(o, null)
 			}
 		}
-		return new DirectQuerySource<Result>(joined())
+		return new DirectQuerySource<Result>(joined(), [], this.owner)
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (entry: Entry) => Key,
-		resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result,
-		comparer?: (a: Key, b: Key) => boolean
+		resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result
 	): SyncQuerySource<Result> {
 		const upstream = this.execute()
+		const self = this
 		function* grouped(): Generator<Result> {
-			if (!comparer) {
-				const groups = new Map<string, { key: Key; entries: Entry[] }>()
-				for (const entry of upstream) {
-					const key = keySelector(entry)
-					const g = groups.get(stableKey(key)) ?? { key, entries: [] as Entry[] }
-					g.entries.push(entry)
-					groups.set(stableKey(key), g)
-				}
-				for (const { key, entries } of groups.values())
-					yield resultSelector(key, new DirectQuerySource<Entry>(entries))
-				return
-			}
-			const groups: { key: Key; entries: Entry[] }[] = []
+			const groups = new Map<string, { key: Key; entries: Entry[] }>()
 			for (const entry of upstream) {
 				const key = keySelector(entry)
-				const g = groups.find((x) => (comparer as (a: Key, b: Key) => boolean)(x.key, key))
-				if (g) g.entries.push(entry)
-				else groups.push({ key, entries: [entry] })
+				const h = stableKey(key)
+				const g = groups.get(h) ?? { key, entries: [] as Entry[] }
+				g.entries.push(entry)
+				groups.set(h, g)
 			}
-			for (const { key, entries } of groups)
-				yield resultSelector(key, new DirectQuerySource<Entry>(entries))
+			for (const { key, entries } of groups.values())
+				yield resultSelector(key, new DirectQuerySource<Entry>(entries, [], self.owner))
 		}
-		return new DirectQuerySource<Result>(grouped())
+		return new DirectQuerySource<Result>(grouped(), [], this.owner)
 	}
 	aggregateBy<Key, Acc>(
 		keySelector: (entry: Entry) => Key,
 		seed: Acc,
-		func: (acc: Acc, entry: Entry) => Acc,
-		comparer?: (a: Key, b: Key) => boolean
+		func: (acc: Acc, entry: Entry) => Acc
 	): SyncQuerySource<{ key: Key; value: Acc }> {
-		if (!comparer) {
-			const groups = new Map<string, { key: Key; acc: Acc }>()
-			for (const row of this.execute()) {
-				const key = keySelector(row)
-				const h = stableKey(key)
-				const g = groups.get(h)
-				if (g) g.acc = func(g.acc, row)
-				else groups.set(h, { key, acc: func(structuredCloneSafe(seed), row) })
-			}
-			return new DirectQuerySource<{ key: Key; value: Acc }>(
-				[...groups.values()].map((g) => ({ key: g.key, value: g.acc }))
-			)
-		}
-		const groups: { key: Key; acc: Acc }[] = []
+		const groups = new Map<string, { key: Key; acc: Acc }>()
 		for (const row of this.execute()) {
 			const key = keySelector(row)
-			const g = groups.find((x) => (comparer as (a: Key, b: Key) => boolean)(x.key, key))
+			const h = stableKey(key)
+			const g = groups.get(h)
 			if (g) g.acc = func(g.acc, row)
-			else groups.push({ key, acc: func(structuredCloneSafe(seed), row) })
+			else groups.set(h, { key, acc: func(structuredCloneSafe(seed), row) })
 		}
 		return new DirectQuerySource<{ key: Key; value: Acc }>(
-			groups.map((g) => ({ key: g.key, value: g.acc }))
+			[...groups.values()].map((g) => ({ key: g.key, value: g.acc })),
+			[],
+			this.owner
 		)
 	}
 	defaultIfEmpty(dft?: Entry): SyncQuerySource<Entry> {
@@ -929,8 +879,10 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): SyncQuerySource<Output> {
 		return this.where(guard as (entry: Entry) => boolean) as unknown as SyncQuerySource<Output>
 	}
+	average(): number
+	average(selector: (entry: Entry) => number): number
 	average(selector?: (entry: Entry) => number): number {
-		return this.avg(selector)
+		return this.avg(selector as (entry: Entry) => number)
 	}
 	private rootLength(): number | null {
 		if (this.ops.length > 0) return null
@@ -950,62 +902,46 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 	longCount(predicate?: (entry: Entry) => boolean): number {
 		return this.count(predicate)
 	}
+	sum(): number
+	sum(selector: (entry: Entry) => number): number
 	sum(selector?: (entry: Entry) => number): number {
+		const sel = selector ?? ((row: Entry) => row as unknown as number)
 		let total = 0
-		if (!selector) {
-			for (const row of this.execute()) total += row as unknown as number
-			return total
-		}
-		for (const row of this.execute()) total += selector(row)
+		for (const row of this.execute()) total += sel(row)
 		return total
 	}
+	avg(): number
+	avg(selector: (entry: Entry) => number): number
 	avg(selector?: (entry: Entry) => number): number {
+		const sel = selector ?? ((row: Entry) => row as unknown as number)
 		let total = 0
 		let n = 0
-		if (!selector) {
-			for (const row of this.execute()) {
-				total += row as unknown as number
-				n++
-			}
-			if (n === 0) throwEmpty('avg')
-			return total / n
-		}
 		for (const row of this.execute()) {
-			total += selector(row)
+			total += sel(row)
 			n++
 		}
 		if (n === 0) throwEmpty('avg')
 		return total / n
 	}
+	min(): number
+	min(selector: (entry: Entry) => number): number
 	min(selector?: (entry: Entry) => number): number {
+		const sel = selector ?? ((row: Entry) => row as unknown as number)
 		let best: number | null = null
-		if (!selector) {
-			for (const row of this.execute()) {
-				const v = row as unknown as number
-				if (best === null || v < best) best = v
-			}
-			if (best === null) throwEmpty('min')
-			return best
-		}
 		for (const row of this.execute()) {
-			const v = selector(row)
+			const v = sel(row)
 			if (best === null || v < best) best = v
 		}
 		if (best === null) throwEmpty('min')
 		return best
 	}
+	max(): number
+	max(selector: (entry: Entry) => number): number
 	max(selector?: (entry: Entry) => number): number {
+		const sel = selector ?? ((row: Entry) => row as unknown as number)
 		let best: number | null = null
-		if (!selector) {
-			for (const row of this.execute()) {
-				const v = row as unknown as number
-				if (best === null || v > best) best = v
-			}
-			if (best === null) throwEmpty('max')
-			return best
-		}
 		for (const row of this.execute()) {
-			const v = selector(row)
+			const v = sel(row)
 			if (best === null || v > best) best = v
 		}
 		if (best === null) throwEmpty('max')
@@ -1060,25 +996,24 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	protected static fromDirect<Entry>(source: SyncQuerySource<Entry>): MemQuerySource<Entry> {
 		return new MemQuerySource(source)
 	}
-	static from<Entry>(source: IterableRoot<Entry>): MemQuerySource<Entry> {
+	static from<Entry>(source: IterableRoot<Entry>, owner?: object): MemQuerySource<Entry> {
 		assertIterableRoot(source as Iterable<Entry>, 'from')
-		return new MemQuerySource(new DirectQuerySource(source as Iterable<Entry>))
+		return new MemQuerySource(new DirectQuerySource(source as Iterable<Entry>, [], owner))
 	}
-	protected constructor(private directSource: SyncQuerySource<Entry>) {}
+	/** Single owner store: delegated from the wrapped sync pipeline.
+	 * Subclasses (e.g. `MemCrudSource`) narrow the getter — never re-store. */
+	protected constructor(protected directSource: SyncQuerySource<Entry>) {}
+	get owner(): object {
+		return this.directSource.owner
+	}
 	get syncSource(): SyncQuerySource<Entry> {
 		return this.directSource
 	}
 	where(p: (entry: Entry) => boolean): QuerySource<Entry> {
 		return new MemQuerySource(this.directSource.where(p))
 	}
-	whereIndexed(p: (entry: Entry, index: number) => boolean): QuerySource<Entry> {
-		return new MemQuerySource(this.directSource.whereIndexed(p))
-	}
 	select<Output>(s: (entry: Entry) => Output): QuerySource<Output> {
 		return new MemQuerySource(this.directSource.select(s))
-	}
-	selectIndexed<Output>(s: (entry: Entry, index: number) => Output): QuerySource<Output> {
-		return new MemQuerySource(this.directSource.selectIndexed(s))
 	}
 	toArray(): Promise<Entry[]> {
 		return Promise.resolve(this.directSource.toArray())
@@ -1138,57 +1073,33 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	}
 	unionBy<Key>(
 		o: QuerySource<Entry> | IterableRoot<Entry>,
-		k: (entry: Entry) => Key,
-		c?: (a: Key, b: Key) => boolean
+		k: (entry: Entry) => Key
 	): QuerySource<Entry> {
-		return this.fromOther(o, (rows) => this.directSource.unionBy(rows, k, c))
+		return this.fromOther(o, (rows) => this.directSource.unionBy(rows, k))
 	}
 	intersect(o: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.intersect(rows))
 	}
 	intersectBy<Key>(
 		o: QuerySource<Entry> | IterableRoot<Entry>,
-		k: (entry: Entry) => Key,
-		c?: (a: Key, b: Key) => boolean
+		k: (entry: Entry) => Key
 	): QuerySource<Entry> {
-		return this.fromOther(o, (rows) => this.directSource.intersectBy(rows, k, c))
+		return this.fromOther(o, (rows) => this.directSource.intersectBy(rows, k))
 	}
 	except(o: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
 		return this.fromOther(o, (rows) => this.directSource.except(rows))
 	}
 	exceptBy<Key>(
 		o: QuerySource<Entry> | IterableRoot<Entry>,
-		k: (entry: Entry) => Key,
-		c?: (a: Key, b: Key) => boolean
+		k: (entry: Entry) => Key
 	): QuerySource<Entry> {
-		return this.fromOther(o, (rows) => this.directSource.exceptBy(rows, k, c))
-	}
-	distinctBy<Key>(k: (entry: Entry) => Key, c?: (a: Key, b: Key) => boolean): QuerySource<Entry> {
-		return new MemQuerySource(this.directSource.distinctBy(k, c))
+		return this.fromOther(o, (rows) => this.directSource.exceptBy(rows, k))
 	}
 	reverse(): QuerySource<Entry> {
 		return new MemQuerySource(this.directSource.reverse())
 	}
-	append(entry: Entry): QuerySource<Entry> {
-		return new MemQuerySource(this.directSource.append(entry))
-	}
-	prepend(entry: Entry): QuerySource<Entry> {
-		return new MemQuerySource(this.directSource.prepend(entry))
-	}
-	skipWhile(p: (entry: Entry) => boolean): QuerySource<Entry> {
-		return new MemQuerySource(this.directSource.skipWhile(p))
-	}
-	takeWhile(p: (entry: Entry) => boolean): QuerySource<Entry> {
-		return new MemQuerySource(this.directSource.takeWhile(p))
-	}
-	skipLast(n: number): QuerySource<Entry> {
-		return new MemQuerySource(this.directSource.skipLast(n))
-	}
-	takeLast(n: number): QuerySource<Entry> {
-		return new MemQuerySource(this.directSource.takeLast(n))
-	}
-	chunk(s: number): QuerySource<Entry[]> {
-		return new MemQuerySource(this.directSource.chunk(s))
+	distinctBy<Key>(k: (entry: Entry) => Key): QuerySource<Entry> {
+		return new MemQuerySource(this.directSource.distinctBy(k))
 	}
 	zip<Other, Result>(
 		o: QuerySource<Other> | IterableRoot<Other>,
@@ -1356,18 +1267,16 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		k: (entry: Entry) => Key,
-		r: (key: Key, entries: SyncQuerySource<Entry>) => Result,
-		c?: (a: Key, b: Key) => boolean
+		r: (key: Key, entries: SyncQuerySource<Entry>) => Result
 	): QuerySource<Result> {
-		return new MemQuerySource<Result>(this.directSource.groupBy(k, r, c))
+		return new MemQuerySource<Result>(this.directSource.groupBy(k, r))
 	}
 	aggregateBy<Key, Acc>(
 		k: (entry: Entry) => Key,
 		s: Acc,
-		f: (acc: Acc, entry: Entry) => Acc,
-		c?: (a: Key, b: Key) => boolean
+		f: (acc: Acc, entry: Entry) => Acc
 	): QuerySource<{ key: Key; value: Acc }> {
-		return new MemQuerySource(this.directSource.aggregateBy(k, s, f, c))
+		return new MemQuerySource(this.directSource.aggregateBy(k, s, f))
 	}
 	defaultIfEmpty(dft?: Entry): QuerySource<Entry> {
 		return new MemQuerySource(this.directSource.defaultIfEmpty(dft))
@@ -1405,8 +1314,10 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): QuerySource<Output> {
 		return new MemQuerySource(this.directSource.ofType(guard))
 	}
+	average(): Promise<number>
+	average(selector: (entry: Entry) => number): Promise<number>
 	average(selector?: (entry: Entry) => number): Promise<number> {
-		return this.avg(selector)
+		return this.avg(selector as (entry: Entry) => number)
 	}
 	count(p?: (entry: Entry) => boolean): Promise<number> {
 		return Promise.resolve(this.directSource.count(p))
@@ -1414,17 +1325,25 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	longCount(p?: (entry: Entry) => boolean): Promise<number> {
 		return Promise.resolve(this.directSource.longCount(p))
 	}
+	sum(): Promise<number>
+	sum(s: (entry: Entry) => number): Promise<number>
 	sum(s?: (entry: Entry) => number): Promise<number> {
-		return Promise.resolve(this.directSource.sum(s))
+		return Promise.resolve(this.directSource.sum(s as (entry: Entry) => number))
 	}
+	avg(): Promise<number>
+	avg(s: (entry: Entry) => number): Promise<number>
 	avg(s?: (entry: Entry) => number): Promise<number> {
-		return Promise.resolve(this.directSource.avg(s))
+		return Promise.resolve(this.directSource.avg(s as (entry: Entry) => number))
 	}
+	min(): Promise<number>
+	min(s: (entry: Entry) => number): Promise<number>
 	min(s?: (entry: Entry) => number): Promise<number> {
-		return Promise.resolve(this.directSource.min(s))
+		return Promise.resolve(this.directSource.min(s as (entry: Entry) => number))
 	}
+	max(): Promise<number>
+	max(s: (entry: Entry) => number): Promise<number>
 	max(s?: (entry: Entry) => number): Promise<number> {
-		return Promise.resolve(this.directSource.max(s))
+		return Promise.resolve(this.directSource.max(s as (entry: Entry) => number))
 	}
 	minBy<Key>(k: (entry: Entry) => Key): Promise<Entry | null> {
 		return Promise.resolve(this.directSource.minBy(k))
@@ -1451,7 +1370,7 @@ export type RwMemSource<
 	readonly rootRef: TRoot
 }
 
-export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+export function from<Entry>(source: IterableRoot<Entry>): MemQuerySource<Entry> {
 	return MemQuerySource.from(source)
 }
 function rangeIterable(start: number, count: number): Iterable<number> {
@@ -1471,16 +1390,16 @@ function repeatIterable<T>(value: T, count: number): Iterable<T> {
 const emptyIterable: Iterable<never> = {
 	*[Symbol.iterator](): Generator<never, void, void> {},
 }
-export function range(start: number, count: number): QuerySource<number> {
+export function range(start: number, count: number, owner?: object): QuerySource<number> {
 	if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
 		throw new Error(`range(start, count) requires integers with count >= 0, got ${start}, ${count}`)
-	return MemQuerySource.from(rangeIterable(start, count))
+	return MemQuerySource.from(rangeIterable(start, count), owner)
 }
-export function repeat<T>(value: T, count: number): QuerySource<T> {
+export function repeat<T>(value: T, count: number, owner?: object): QuerySource<T> {
 	if (!Number.isInteger(count) || count < 0)
 		throw new Error(`repeat(value, count) requires count >= 0, got ${count}`)
-	return MemQuerySource.from(repeatIterable(value, count))
+	return MemQuerySource.from(repeatIterable(value, count), owner)
 }
-export function empty<T>(): QuerySource<T> {
-	return MemQuerySource.from<T>(emptyIterable as IterableRoot<T>)
+export function empty<T>(owner?: object): QuerySource<T> {
+	return MemQuerySource.from<T>(emptyIterable as IterableRoot<T>, owner)
 }

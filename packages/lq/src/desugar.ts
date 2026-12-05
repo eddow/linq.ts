@@ -28,7 +28,6 @@ import {
 } from '@linq.ts/core/provide'
 import { parse } from 'acorn'
 import {
-	placeholderIndexAt as _placeholderIndexAt,
 	isBareRangeRef,
 	LqSyntaxError,
 	matchDefaultIfEmpty,
@@ -40,8 +39,6 @@ import {
 	splitLetFragment,
 	splitOrderbyKeys,
 } from './parser'
-
-void _placeholderIndexAt
 
 function fail(index: number, kind: string, fragment: string, message: string): never {
 	throw new LqSyntaxError(
@@ -340,13 +337,6 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 	 * pre-group scope; post-`into` key-only filters push down onto them.
 	 */
 	let groupIntoKey: { elem: string; key: string; scopeVar: string } | null = null
-	/**
-	 * `select <expr> into g`: <expr> addresses the pre-select scope; the
-	 * executor rebases `a.<col>` fragments onto `<expr with u→scopeVar>`.
-	 */
-	let selectIntoKey: { expr: string; scopeVar: string; intoVar: string } | null = null
-	/** outer/inner of the second `from` (scope precision for pair rewrite). */
-	const pairInfo: { outer: string; inner: string } | null = null
 	interface JoinInfo {
 		rangeVar: string
 		srcIdx: number | null
@@ -738,11 +728,6 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 				)
 					fail(index, kind, text, 'expected `select <expr> into <g>`')
 				const intoVar = (ops[ops.length - 1] as Record<string, unknown>).intoVar as string
-				selectIntoKey = {
-					expr: (ops[ops.length - 1] as Record<string, unknown>).expr as string,
-					scopeVar: [...rangeVars][0] ?? intoVar,
-					intoVar,
-				}
 				rangeVars.clear()
 				rangeVars.add(intoVar)
 				lastGroupOp = null
@@ -1029,21 +1014,6 @@ function mentionsIdent(frag: string, name: string): boolean {
 			frag.startsWith(name, p) &&
 			(p === 0 || !wordChar(frag[p - 1])) &&
 			(p + name.length >= frag.length || !wordChar(frag[p + name.length]))
-		) {
-			if (masked[p] !== ' ') return true
-		}
-	}
-	return false
-}
-
-/** `name.` member access outside string literals (scalar continuations reject these). */
-function mentionsMember(frag: string, name: string): boolean {
-	const masked = maskStrings(frag)
-	for (let p = 0; p + name.length + 1 <= frag.length; p++) {
-		if (
-			frag.startsWith(name, p) &&
-			(p === 0 || !wordChar(frag[p - 1])) &&
-			frag[p + name.length] === '.'
 		) {
 			if (masked[p] !== ' ') return true
 		}
@@ -2420,7 +2390,7 @@ function rewriteGroupFragment(frag: string, alias: string): string {
 		const ast = parse(`(${frag})`, { ecmaVersion: 2020 })
 		type Edit = { start: number; end: number; text: string }
 		const edits: Edit[] = []
-		const walk = (node: unknown, parent: unknown): void => {
+		const walk = (node: unknown): void => {
 			if (node === null || typeof node !== 'object') return
 			const n = node as Record<string, unknown>
 			if (
@@ -2443,18 +2413,18 @@ function rewriteGroupFragment(frag: string, alias: string): string {
 					})
 				for (const v of Object.values(n)) {
 					if (Array.isArray(v)) {
-						for (const x of v) walk(x, node)
-					} else if (v !== null && typeof v === 'object') walk(v, node)
+						for (const x of v) walk(x)
+					} else if (v !== null && typeof v === 'object') walk(v)
 				}
 				return
 			}
 			for (const v of Object.values(n)) {
 				if (Array.isArray(v)) {
-					for (const x of v) walk(x, node)
-				} else if (v !== null && typeof v === 'object') walk(v, node)
+					for (const x of v) walk(x)
+				} else if (v !== null && typeof v === 'object') walk(v)
 			}
 		}
-		walk(ast, null)
+		walk(ast)
 		if (edits.length === 0) return frag
 		edits.sort((a, b) => b.start - a.start)
 		let out = frag

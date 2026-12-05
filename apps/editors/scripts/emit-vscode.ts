@@ -201,6 +201,7 @@ writeFileSync(
 )
 // MIT text lives at the repo root; the packed VSIX needs its own copy.
 copyFileSync(join(root, '..', '..', 'LICENSE.md'), join(outDir, 'LICENSE.md'))
+// biome-ignore lint/suspicious/noConsole: CLI script — stdout progress for the emitter.
 console.log(`emitted vscode-lq v${LQ_VERSION}`)
 
 // Bundle the extension host entry separately from `pnpm build` (which owns

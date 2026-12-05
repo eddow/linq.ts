@@ -164,7 +164,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		try {
 			info.project.onConfigurationChanged((config: unknown) => {
 				if (config && typeof config === 'object') {
-					const tag = (config as Record<string, unknown>)['tagName']
+					const tag = (config as Record<string, unknown>).tagName
 					if (typeof tag === 'string') configuredTag = tag
 				}
 			})

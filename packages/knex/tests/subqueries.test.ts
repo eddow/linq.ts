@@ -6,11 +6,9 @@ import { clearQueries, type Department, executedQueries, provider, type User } f
 
 type AnyJoin = (
 	inner: unknown,
-	outerKey: (u: User) => string,
-	innerKey: (x: never) => string,
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	result: (a: User, b: any) => { user?: string; name?: string; other?: string; deptId?: number }
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	outerKey: (u: any) => string,
+	innerKey: (x: any) => string,
+	result: (a: any, b: any) => { user?: string; name?: string; other?: string; deptId?: number }
 ) => { toArray(): Promise<any[]> }
 
 describe('query-language-parity: composable subqueries', () => {

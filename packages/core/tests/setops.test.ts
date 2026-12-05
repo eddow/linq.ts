@@ -1,5 +1,18 @@
 import { expect } from 'chai'
-import { MemCrudProvider, type DirectQuerySource, empty, from, range, repeat } from '../src'
+import {
+	DirectQuerySource,
+	type DirectQuerySource as DirectQuerySourceType,
+	empty,
+	from,
+	MemCrudProvider,
+	range,
+	repeat,
+} from '../src'
+
+/** Sync in-memory root: the only surface carrying the memory-only sequence ops. */
+function sync<Entry>(rows: Entry[]): DirectQuerySourceType<Entry> {
+	return new DirectQuerySource(rows, [])
+}
 
 function* genOf<T>(rows: T[]): Generator<T> {
 	yield* rows
@@ -44,25 +57,25 @@ describe('set operations + windows', () => {
 				.toArray()
 		).to.have.length(2)
 	})
-	it('reverse/append/prepend/skipLast/takeLast/chunk/zip + indexed', async () => {
-		expect(await from([1, 2, 3]).reverse().toArray()).to.deep.equal([3, 2, 1])
-		expect(await from([1, 2]).append(3).toArray()).to.deep.equal([1, 2, 3])
-		expect(await from([2, 3]).prepend(1).toArray()).to.deep.equal([1, 2, 3])
-		expect(await from([1, 2, 3, 4]).skipLast(2).toArray()).to.deep.equal([1, 2])
-		expect(await from([1, 2, 3, 4]).takeLast(2).toArray()).to.deep.equal([3, 4])
-		expect(await from([1, 2, 3, 4, 5]).chunk(2).toArray()).to.deep.equal([[1, 2], [3, 4], [5]])
+	it('reverse/append/prepend/skipLast/takeLast/chunk/zip + indexed (sync-only)', async () => {
+		expect(sync([1, 2, 3]).reverse().toArray()).to.deep.equal([3, 2, 1])
+		expect(sync([1, 2]).append(3).toArray()).to.deep.equal([1, 2, 3])
+		expect(sync([2, 3]).prepend(1).toArray()).to.deep.equal([1, 2, 3])
+		expect(sync([1, 2, 3, 4]).skipLast(2).toArray()).to.deep.equal([1, 2])
+		expect(sync([1, 2, 3, 4]).takeLast(2).toArray()).to.deep.equal([3, 4])
+		expect(sync([1, 2, 3, 4, 5]).chunk(2).toArray()).to.deep.equal([[1, 2], [3, 4], [5]])
 		expect(
-			await from([1, 2, 3])
+			sync([1, 2, 3])
 				.zip(['a', 'b'], (n, s) => `${n}${s}`)
 				.toArray()
 		).to.deep.equal(['1a', '2b'])
 		expect(
-			await from([10, 20, 30])
+			sync([10, 20, 30])
 				.whereIndexed((_x, i) => i > 0)
 				.toArray()
 		).to.deep.equal([20, 30])
 		expect(
-			await from([10, 20])
+			sync([10, 20])
 				.selectIndexed((x, i) => ({ v: x, i }))
 				.toArray()
 		).to.deep.equal([
@@ -70,12 +83,12 @@ describe('set operations + windows', () => {
 			{ v: 20, i: 1 },
 		])
 		expect(
-			await from([1, 2, 1, 3, 2])
+			sync([1, 2, 1, 3, 2])
 				.skipWhile((x) => x < 2)
 				.toArray()
 		).to.deep.equal([2, 1, 3, 2])
 		expect(
-			await from([2, 3, 1])
+			sync([2, 3, 1])
 				.takeWhile((x) => x > 1)
 				.toArray()
 		).to.deep.equal([2, 3])
@@ -117,7 +130,7 @@ describe('set operations + windows', () => {
 	it('selectMany/groupJoin', async () => {
 		const nested = [{ tags: ['a', 'b'] }, { tags: ['c'] }]
 		expect(
-			await from(nested)
+			sync(nested)
 				.selectMany((x) => x.tags)
 				.toArray()
 		).to.deep.equal(['a', 'b', 'c'])
@@ -189,7 +202,7 @@ describe('set operations + windows', () => {
 				.toArray()
 		).to.deep.equal([1, 2, 2, 3])
 		expect(
-			await from([1, 2, 3])
+			sync([1, 2, 3])
 				.zip(new Set(['a', 'b']), (n, s) => `${n}${s}`)
 				.toArray()
 		).to.deep.equal(['1a', '2b'])

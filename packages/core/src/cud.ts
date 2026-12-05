@@ -2,7 +2,6 @@ import type { QuerySource } from './query'
 
 /** A root that the provider can write to. Derived queries remain read-only. */
 export interface WriteTarget<Entry extends object, Handle = unknown> extends QuerySource<Entry> {
-	readonly owner: CUD<Handle>
 	readonly handle: Handle
 }
 
@@ -13,40 +12,60 @@ export type Match<Entry> = Partial<Entry> | ((entry: Entry) => boolean)
 /** Object fields are written directly. A function computes a patch from each current row. */
 export type Patch<Entry> = Partial<Entry> | ((current: Entry) => Partial<Entry>)
 
-export type WriteCommand<Entry extends object> =
-	| { readonly kind: 'insert'; readonly rows: readonly Entry[] }
+export type WriteCommand<Target extends object, Source = any> =
+	| { readonly kind: 'insert'; readonly rows: readonly Target[] }
 	| {
 			readonly kind: 'update'
-			readonly match: Match<Entry>
-			readonly patch: Patch<Entry>
+			readonly match: Match<Target>
+			readonly patch: Patch<Target>
 			readonly expected?: 'one'
 			readonly allowFullTable?: boolean
 	  }
 	| {
 			readonly kind: 'delete'
-			readonly match: Match<Entry>
+			readonly match: Match<Target>
 			readonly expected?: 'one'
 			readonly allowFullTable?: boolean
 	  }
 	| {
 			readonly kind: 'upsert'
-			readonly match: Match<Entry>
-			readonly insert: Entry
-			readonly patch: Patch<Entry>
+			readonly match: Match<Target>
+			readonly insert: Target
+			readonly patch: Patch<Target>
 	  }
+	| {
+			readonly kind: 'mergeFrom'
+			readonly source: QuerySource<Source>
+			readonly match: (target: Target, source: Source) => boolean
+			readonly whenMatched: (target: Target, source: Source) => Partial<Target>
+			readonly whenNotMatched?: (source: Source) => Target
+	  }
+	| {
+			readonly kind: 'mergeFrom'
+			readonly source: QuerySource<Source>
+			readonly match: (target: Target, source: Source) => boolean
+			readonly whenMatched?: (target: Target, source: Source) => Partial<Target>
+			readonly whenNotMatched: (source: Source) => Target
+	  }
+
+/** The source-driven merge arm of {@link WriteCommand}. At least one action is required. */
+export type MergeFromCommand<Target extends object, Source> = Extract<
+	WriteCommand<Target, Source>,
+	{ readonly kind: 'mergeFrom' }
+>
 
 /** Provider write executor. Engines build commands and expose their own public API. */
 export interface CUD<Handle = unknown> {
 	/** Shared by this executor and transactions bound to it. */
 	readonly owner: CUD<Handle>
-	execute<Entry extends object>(
-		target: WriteTarget<Entry, Handle>,
-		command: WriteCommand<NoInfer<Entry>>
+	execute<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle>,
+		command: WriteCommand<NoInfer<Target>, Source>
 	): Promise<number>
-	executeReturning<Entry extends object>(
-		target: WriteTarget<Entry, Handle>,
-		command: WriteCommand<NoInfer<Entry>>
-	): Promise<readonly Entry[]>
+	executeReturning<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle>,
+		command: WriteCommand<NoInfer<Target>, Source>
+	): Promise<readonly Target[]>
 }
 
 export interface Transaction<Handle = unknown> extends CUD<Handle> {
@@ -59,7 +78,9 @@ export interface TransactionalCUD<Handle = unknown> extends CUD<Handle> {
 }
 
 /** Shared validation for engines and providers before a write is performed. */
-export function assertWriteAllowed<Entry extends object>(command: WriteCommand<Entry>): void {
+export function assertWriteAllowed<Target extends object, Source>(
+	command: WriteCommand<Target, Source>
+): void {
 	if (command.kind !== 'update' && command.kind !== 'delete') return
 	if (typeof command.match === 'function') return
 	const supplied = Object.values(command.match).some((value) => value !== undefined)
@@ -78,44 +99,44 @@ export abstract class ACud<Handle = unknown> implements CUD<Handle> {
 	 */
 	abstract readonly owner: CUD<Handle>
 
-	async execute<Entry extends object>(
-		target: WriteTarget<Entry, Handle>,
-		command: WriteCommand<NoInfer<Entry>>
+	async execute<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle>,
+		command: WriteCommand<NoInfer<Target>, Source>
 	): Promise<number> {
 		this.check(target, command)
 		return this.doExecute(target, command, 'count')
 	}
 
-	async executeReturning<Entry extends object>(
-		target: WriteTarget<Entry, Handle>,
-		command: WriteCommand<NoInfer<Entry>>
-	): Promise<readonly Entry[]> {
+	async executeReturning<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle>,
+		command: WriteCommand<NoInfer<Target>, Source>
+	): Promise<readonly Target[]> {
 		this.check(target, command)
 		return this.doExecute(target, command, 'rows')
 	}
 
-	private check<Entry extends object>(
-		target: WriteTarget<Entry, Handle>,
-		command: WriteCommand<Entry>
+	private check<Target extends object, Source>(
+		target: WriteTarget<Target, Handle>,
+		command: WriteCommand<Target, Source>
 	): void {
 		if (target.owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
 		assertWriteAllowed(command)
 	}
 
-	protected abstract doExecute<Entry extends object>(
-		target: WriteTarget<Entry, Handle>,
-		command: WriteCommand<Entry>,
+	protected abstract doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle>,
+		command: WriteCommand<Target, Source>,
 		result: 'count'
 	): Promise<number>
-	protected abstract doExecute<Entry extends object>(
-		target: WriteTarget<Entry, Handle>,
-		command: WriteCommand<Entry>,
+	protected abstract doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle>,
+		command: WriteCommand<Target, Source>,
 		result: 'rows'
-	): Promise<readonly Entry[]>
-	protected abstract doExecute<Entry extends object>(
-		target: WriteTarget<Entry, Handle>,
-		command: WriteCommand<Entry>,
+	): Promise<readonly Target[]>
+	protected abstract doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle>,
+		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
-	): Promise<number | readonly Entry[]>
+	): Promise<number | readonly Target[]>
 }

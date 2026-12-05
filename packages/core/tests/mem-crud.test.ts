@@ -1,6 +1,7 @@
 import { expect } from 'chai'
-import { MemQuerySource } from '../src/mem-linq'
 import { MemCrudProvider, type MemCrudSource } from '../src/mem'
+import { MemQuerySource } from '../src/mem-linq'
+import type { QuerySource } from '../src/query'
 
 interface Child {
 	id: number
@@ -56,7 +57,7 @@ describe('mem-crud', () => {
 		expect(t.handle).to.equal((t as MemCrudSource<Child>).rows)
 		const chained = t.where((c) => c.age > 10)
 		expect(chained).to.be.instanceOf(MemQuerySource)
-		expect('owner' in (chained as object)).to.equal(false)
+		expect((chained as QuerySource<Child>).owner).to.equal(cud)
 		expect(await chained.toArray()).to.have.length(2)
 	})
 
