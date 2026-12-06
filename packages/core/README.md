@@ -71,6 +71,29 @@ await provider.executeReturning(target, cmd) // same, returns affected snapshots
 unless you pass `allowFullTable: true`. `expected: 'one'` rejects 0 or 2+ matches.
 Snapshots are cloned (`structuredClone`) so stored / staged / returned rows never alias.
 
+## Direct named transactions
+
+```ts
+import { directCrud } from '@linq.ts/core/direct'
+
+const db = directCrud(MemCrudProvider.instance)
+const users = db.from(userRows)
+const audit = db.from(auditRows)
+
+// named targets keep entry types; reads observe staged writes, commit persists both
+await db.transaction({ users, audit }, async ({ users, audit }) => {
+  await users.insert([{ id: 2, name: 'Bo' }])
+  await audit.insert([{ id: 1, event: 'hire' }])
+  return await users.count() // resolves after commit
+})
+// a throw rolls everything back, escaped roots reject after settlement
+```
+
+Knex: `const dbq = directCrud(new KnexCrudProvider(db)); const users = dbq.table<User>('users')`
+— same `transaction({ users, audit }, …)` shape, reads and writes on one connection.
+`transaction()` exists only when the provider supports declared-target scoped
+transactions (`ScopedTransactionalCUD`: memory, Knex); IndexedDB exposes no transaction method.
+
 ## Diagnostics
 
 * Throwing vs `OrDefault`: `first` / `single` / `last` / `elementAt` throw

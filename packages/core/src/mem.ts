@@ -2,12 +2,13 @@ import type {
 	CUD,
 	Match,
 	Patch,
-	Transaction,
+	ScopedTransaction,
+	ScopedTransactionalCUD,
 	TransactionalCUD,
 	WriteCommand,
 	WriteTarget,
 } from './cud'
-import { ACud } from './cud'
+import { ACud, guardScopedQuery } from './cud'
 import {
 	DirectQuerySource,
 	empty,
@@ -413,7 +414,7 @@ export class MemCrudSource<Entry extends object>
  */
 export class MemCrudProvider
 	extends ACud<MemHandle>
-	implements QueryProvider, TransactionalCUD<MemHandle>
+	implements QueryProvider, TransactionalCUD<MemHandle>, ScopedTransactionalCUD<MemHandle>
 {
 	private constructor() {
 		super()
@@ -431,10 +432,15 @@ export class MemCrudProvider
 	from<Entry extends object>(source: MemHandle<Entry>): MemCrudSource<Entry>
 	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
 	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+		// Owner follows the receiver so the composed direct view (`from`
+		// applied with the view as `this`, see direct-crud) binds writable
+		// roots to the view identity that `transaction()` validates. Direct
+		// calls keep provider ownership.
+		const owner = (this as unknown as { owner?: CUD<MemHandle> }).owner ?? this
 		if (isObjectCollection(source)) {
-			return new MemCrudSource(source as MemHandle<object>, this) as unknown as QuerySource<Entry>
+			return new MemCrudSource(source as MemHandle<object>, owner) as unknown as QuerySource<Entry>
 		}
-		return MemQuerySource.from(source, this.owner)
+		return MemQuerySource.from(source, owner)
 	}
 	range(start: number, count: number): QuerySource<number> {
 		return range(start, count, this.owner)
@@ -450,6 +456,37 @@ export class MemCrudProvider
 	}
 	beginTransaction(): Promise<MemTransaction> {
 		return Promise.resolve(new MemTransaction(this))
+	}
+	/**
+	 * Start a transaction scoped to the declared writable targets.
+	 *
+	 * Validates every target before opening staged state: non-object targets
+	 * and roots owned by another executor reject with no mutation. Accepts
+	 * composed-view roots: the direct engine invokes this with a shadow
+	 * receiver carrying the composed view owner (see direct-crud
+	 * `runDirectTransaction`), so validation reads the receiver's owner when
+	 * present and falls back to the raw provider.
+	 */
+	beginScopedTransaction(
+		targets: readonly WriteTarget<object, MemHandle>[]
+	): Promise<MemTransaction> {
+		const recv = this as unknown as { owner?: CUD<MemHandle> }
+		// Shadow receivers (direct engine) are fresh objects with the composed
+		// owner as own property — real instances have no own `owner` (getter).
+		const isShadowReceiver = Object.hasOwn(recv as object, 'owner')
+		const owner = isShadowReceiver ? (recv.owner ?? this.owner) : this.owner
+		for (const target of targets) {
+			if (target == null || typeof target !== 'object' || !('handle' in target)) {
+				throw new Error('Transaction target must be a writable root with a handle.')
+			}
+			if ((target as WriteTarget<object, MemHandle>).owner !== owner) {
+				throw new Error('Write target belongs to another CUD executor.')
+			}
+		}
+		const rawParent = isShadowReceiver
+			? (Object.getPrototypeOf(this) as MemCrudProvider)
+			: (this as unknown as MemCrudProvider)
+		return Promise.resolve(new MemTransaction(rawParent, owner))
 	}
 	protected async doExecute<Target extends object, Source>(
 		target: WriteTarget<Target, MemHandle>,
@@ -491,27 +528,51 @@ export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
  * await tx.commit() // or await tx.rollback()
  * ```
  */
-export class MemTransaction extends ACud<MemHandle> implements Transaction<MemHandle> {
+export class MemTransaction extends ACud<MemHandle> implements ScopedTransaction<MemHandle> {
 	private readonly staged = new Map<MemHandle, MemHandle>()
 	private settled = false
-	constructor(private readonly parent: MemCrudProvider) {
+	/**
+	 * @param parent - raw provider holding staged state
+	 * @param ownerOverride - composed-view owner for validation/reads when
+	 * created via declared-target `beginScopedTransaction`
+	 */
+	constructor(
+		private readonly parent: MemCrudProvider,
+		private readonly ownerOverride?: CUD<MemHandle>
+	) {
 		super()
 	}
 	get owner(): CUD<MemHandle> {
-		return this.parent.owner
+		return this.ownerOverride ?? this.parent.owner
+	}
+	/** Whether commit/rollback already ran (drives scoped-query guards). */
+	get isSettled(): boolean {
+		return this.settled
 	}
 	/**
 	 * Query the transaction's staged view of a writable root.
 	 *
-	 * @param target - writable root owned by this transaction's parent
-	 * @returns `QuerySource` over the staged copy (live rows untouched until `commit()`)
+	 * Reads the staged copy (guarding every terminal/iterator against
+	 * post-settlement execution). Aliases of the same live handle share one
+	 * staged copy, so writes through one name are visible through the other.
+	 * Independent concurrent transactions keep their own staged state — no
+	 * stronger isolation or conflict detection beyond per-transaction staging.
+	 * Accepts composed-view roots: ownership compares against the receiver's
+	 * owner (direct engine queries through the transaction owner).
+	 *
+	 * @param target - writable root declared for this transaction
+	 * @returns guarded `QuerySource` over the staged copy (live rows untouched until `commit()`)
 	 * @throws when the transaction is settled, or the target belongs to another executor
 	 */
 	query<Entry extends object>(target: WriteTarget<Entry, MemHandle>): QuerySource<Entry> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
-		if (target.owner !== this.owner)
+		if ((target as WriteTarget<Entry, MemHandle>).owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
-		return MemQuerySource.from(this.stagingFor(target) as IterableRoot<Entry>, this.owner)
+		const stagedView = MemQuerySource.from(
+			this.stagingFor(target) as IterableRoot<Entry>,
+			this.owner
+		)
+		return guardScopedQuery(stagedView, () => this.settled)
 	}
 	private stagingFor<Entry extends object>(
 		target: WriteTarget<Entry, MemHandle>

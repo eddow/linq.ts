@@ -149,4 +149,103 @@ describe('directCrud', () => {
 				)
 		).to.equal(false)
 	})
+
+	it('exposes transaction() only for scoped-capable providers', async () => {
+		const plain = MemCrudProvider.instance
+		const provider = directCrud(plain)
+		expect('transaction' in provider).to.equal(true)
+		const inert = { owner: {}, from: () => ({}) } as unknown as Parameters<typeof directCrud>[0]
+		expect('transaction' in directCrud(inert)).to.equal(false)
+	})
+
+	it('commits two named targets and resolves the callback result after commit', async () => {
+		const provider = directCrud(MemCrudProvider.instance)
+		const users = [{ id: 1, gifts: 0 }]
+		const audit: { id: number; event: string }[] = []
+		const usersRoot = provider.from(users)
+		const auditRoot = provider.from(audit)
+		const result = await provider.transaction(
+			{ users: usersRoot, audit: auditRoot },
+			async ({ users, audit }) => {
+				await users.insert([{ id: 2, gifts: 1 }])
+				await audit.insert([{ id: 1, event: 'hire' }])
+				expect(await users.count()).to.equal(2)
+				expect(await audit.count()).to.equal(1)
+				return 'committed-value'
+			}
+		)
+		expect(result).to.equal('committed-value')
+		expect(users).to.have.length(2)
+		expect(audit).to.have.length(1)
+	})
+
+	it('rolls back both targets and preserves the callback error identity', async () => {
+		const provider = directCrud(MemCrudProvider.instance)
+		const users = [{ id: 1, gifts: 0 }]
+		const audit: { id: number }[] = []
+		const failure = new Error('boom-callback')
+		try {
+			await provider.transaction(
+				{ users: provider.from(users), audit: provider.from(audit) },
+				async ({ users }) => {
+					await users.insert([{ id: 2, gifts: 1 }])
+					throw failure
+				}
+			)
+			expect.fail('expected callback failure')
+		} catch (e) {
+			expect(e).to.equal(failure)
+		}
+		expect(users).to.have.length(1)
+		expect(audit).to.have.length(0)
+	})
+
+	it('rejects foreign, read-only, and reserved targets before running the callback', async () => {
+		const provider = directCrud(MemCrudProvider.instance)
+		const foreign = MemCrudProvider.instance.from([{ id: 1 }])
+		let ran = false
+		try {
+			await provider.transaction({ users: foreign as never }, async () => {
+				ran = true
+			})
+			expect.fail('expected foreign rejection')
+		} catch (e) {
+			expect(String((e as Error).message)).to.contain('another CUD executor')
+		}
+		expect(ran).to.equal(false)
+		const readOnly = provider.from([1, 2] as unknown as { id: number }[])
+		try {
+			await provider.transaction({ bad: readOnly as never }, async () => {
+				ran = true
+			})
+			expect.fail('expected invalid rejection')
+		} catch (e) {
+			expect(String((e as Error).message)).to.contain('writable root')
+		}
+		expect(ran).to.equal(false)
+		expect(await provider.transaction({}, async () => 7)).to.equal(7)
+	})
+
+	it('shares staged state across aliases and rejects escaped reads after settlement', async () => {
+		const provider = directCrud(MemCrudProvider.instance)
+		const rows = [{ id: 1, gifts: 0 }]
+		const first = provider.from(rows)
+		const second = provider.from(rows)
+		await provider.transaction({ a: first, b: second }, async ({ a, b }) => {
+			await a.insert([{ id: 2, gifts: 1 }])
+			expect(await b.count()).to.equal(2)
+		})
+		expect(rows).to.have.length(2)
+		let escaped: unknown = null
+		await provider.transaction({ t: provider.from(rows) }, async ({ t }) => {
+			escaped = t.where((row) => row.id === 1)
+			expect(await (escaped as { toArray(): Promise<unknown[]> }).toArray()).to.have.length(1)
+		})
+		try {
+			await (escaped as { toArray(): Promise<unknown[]> }).toArray()
+			expect.fail('expected escaped rejection')
+		} catch (e) {
+			expect(String((e as Error).message)).to.contain('settled')
+		}
+	})
 })

@@ -121,6 +121,14 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 		],
 	},
 	{
+		title: 'IndexedDB',
+		links: [
+			{ href: '/idb/provider', label: 'Provider setup' },
+			{ href: '/idb/queries', label: 'Queries & key ranges' },
+			{ href: '/idb/writes', label: 'Writes' },
+		],
+	},
+	{
 		title: 'LQ DSL',
 		links: [
 			{ href: '/lq/syntax', label: 'LQ syntax' },

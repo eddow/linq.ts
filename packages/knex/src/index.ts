@@ -11,6 +11,7 @@ import {
 	DirectQuerySource,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
+	guardScopedQuery,
 	InvalidOperationException,
 	type IterableRoot,
 	type JoinKind,
@@ -30,10 +31,11 @@ import {
 	parseValue,
 	type QueryProvider,
 	type QuerySource,
+	type ScopedTransaction,
+	type ScopedTransactionalCUD,
 	type SyncQuerySource,
 	singleOrDefaultImpl,
 	stableKey,
-	type Transaction,
 	type TransactionalCUD,
 	throwEmpty,
 	type WriteCommand,
@@ -1557,7 +1559,7 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
  */
 export class KnexCrudProvider
 	extends ACud<string>
-	implements QueryProvider, TransactionalCUD<string>
+	implements QueryProvider, TransactionalCUD<string>, ScopedTransactionalCUD<string>
 {
 	/**
 	 * Stable provenance shared by every root and derived view from this provider.
@@ -1568,6 +1570,10 @@ export class KnexCrudProvider
 	}
 	constructor(protected knex: Knex) {
 		super()
+	}
+	/** @internal Raw connection for the direct engine's shadow-receiver settlement path. */
+	get __knexConn(): Knex {
+		return this.knex
 	}
 	from<Entry>(tableName: string): KnexQuerySource<Entry> {
 		return new KnexQuerySource<Entry>(this.knex, tableName, undefined, this.owner)
@@ -1667,7 +1673,12 @@ export class KnexCrudProvider
 	}
 	/** @internal Normalized dialect name for capability checks. */
 	get __dialect(): string {
-		return executionContext(this.knex).dialect
+		const recv = this as unknown as { __knexConn?: Knex }
+		// Shadow receivers (direct engine) carry the raw connection as
+		// `__knexConn` (`knex` itself is protected on the raw provider).
+		const conn: Knex | undefined = recv.__knexConn ?? this.knex
+		if (conn == null) throw new Error('Knex provider has no connection.')
+		return executionContext(conn).dialect
 	}
 	/**
 	 * Writable table root: query behavior inherited, writes mutate the table
@@ -1675,11 +1686,51 @@ export class KnexCrudProvider
 	 * provider owner but are plain `KnexQuerySource` reads.
 	 */
 	table<Entry extends object>(tableName: string): KnexCrudSource<Entry> {
-		return new KnexCrudSource<Entry>(this.knex, tableName, undefined, this)
+		// Owner follows the receiver so the composed direct view (`table`
+		// applied with the view as `this`) binds roots to the view identity
+		// that `transaction()` validates. Direct calls keep provider ownership.
+		const owner = (this as unknown as { owner?: CUD<string> }).owner ?? this
+		return new KnexCrudSource<Entry>(this.knex, tableName, undefined, owner)
 	}
 	/** Start a staged transaction sharing this provider's owner. */
 	beginTransaction(): Promise<KnexTransaction> {
 		return this.knex.transaction().then((trx: Knex.Transaction) => new KnexTransaction(this, trx))
+	}
+	/**
+	 * Start a transaction scoped to the declared writable targets, validating
+	 * ownership before any connection work. All targets must share the
+	 * receiver owner's identity; foreign or invalid targets reject before
+	 * mutation. Accepts composed-view roots (direct engine calls with a shadow
+	 * receiver carrying the composed view owner) and propagates that owner to
+	 * the transaction for `query()` validation.
+	 */
+	beginScopedTransaction(
+		targets: readonly WriteTarget<object, string>[]
+	): Promise<KnexTransaction> {
+		const recv = this as unknown as { owner?: CUD<string>; __knexConn?: Knex }
+		const isShadowReceiver = Object.hasOwn(recv as object, '__knexConn')
+		const knexConn: Knex | undefined = recv.__knexConn ?? this.knex
+		if (knexConn == null) throw new Error('Knex provider has no connection.')
+		const owner: CUD<string> = isShadowReceiver && recv.owner != null ? recv.owner : this.owner
+		for (const target of targets) {
+			if (target == null || typeof target !== 'object' || !('handle' in target)) {
+				throw new Error('Transaction target must be a writable table root with a handle.')
+			}
+			if ((target as WriteTarget<object, string>).owner !== owner) {
+				throw new Error('Write target belongs to another CUD executor.')
+			}
+		}
+		const rawParent = isShadowReceiver
+			? (Object.getPrototypeOf(this) as KnexCrudProvider)
+			: (this as unknown as KnexCrudProvider)
+		// `doExecute` reads `this.parent.__dialect`; capture the dialect now since
+		// the shadow receiver owns neither the connection nor the dialect getter.
+		const dialect: string = isShadowReceiver
+			? executionContext(knexConn).dialect
+			: rawParent.__dialect
+		return knexConn
+			.transaction()
+			.then((trx: Knex.Transaction) => new KnexTransaction(rawParent, trx, owner, dialect))
 	}
 	protected async doExecute<Target extends object, Source = any>(
 		target: WriteTarget<Target, string>,
@@ -2453,18 +2504,48 @@ function assertMergeCrossUnique<Target extends object>(
 
 /**
  * Transaction write executor: shares the parent provider's owner and runs every
- * supported command on the transaction connection.
+ * supported command on the transaction connection. `query()` returns a guarded
+ * root on that same connection with the parent owner, so reads observe staged
+ * writes and reject after settlement (including iterators already in progress).
  */
-export class KnexTransaction extends ACud<string> implements Transaction<string> {
+export class KnexTransaction extends ACud<string> implements ScopedTransaction<string> {
 	private settled = false
 	constructor(
 		private readonly parent: KnexCrudProvider,
-		private readonly trx: Knex.Transaction
+		private readonly trx: Knex.Transaction,
+		private readonly ownerOverride?: CUD<string>,
+		private readonly dialectOverride?: string
 	) {
 		super()
 	}
 	get owner(): CUD<string> {
-		return this.parent.owner
+		return this.ownerOverride ?? this.parent.owner
+	}
+	/** Whether commit/rollback already ran (drives scoped-query guards). */
+	get isSettled(): boolean {
+		return this.settled
+	}
+	/**
+	 * Query the transaction's view of a writable table root.
+	 *
+	 * @param target - writable table root owned by the parent provider
+	 * @returns guarded `KnexQuerySource` on the transaction connection (rejects after settlement)
+	 */
+	query<Entry extends object>(target: WriteTarget<Entry, string>): QuerySource<Entry> {
+		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
+		if ((target as WriteTarget<Entry, string>).owner !== this.owner)
+			throw new Error('Write target belongs to another CUD executor.')
+		const table = (target as { handle?: unknown }).handle
+		if (typeof table !== 'string' || table.length === 0) {
+			throw new Error('Knex write target must carry a table name handle.')
+		}
+		const scoped = new KnexQuerySource<Entry>(
+			this.trx as unknown as Knex,
+			table,
+			undefined,
+			this.owner
+		)
+		return guardScopedQuery(scoped as unknown as QuerySource<Entry>, () => this.settled)
 	}
 	protected async doExecute<Target extends object, Source = any>(
 		target: WriteTarget<Target, string>,
@@ -2486,7 +2567,7 @@ export class KnexTransaction extends ACud<string> implements Transaction<string>
 		}
 		const ctx: KnexExecutionContext = {
 			knex: this.trx as unknown as Knex,
-			dialect: this.parent.__dialect,
+			dialect: this.dialectOverride ?? this.parent.__dialect,
 		}
 		const table = target.handle
 		if (typeof table !== 'string' || table.length === 0) {

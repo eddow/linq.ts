@@ -10,9 +10,10 @@ import { codeHtml } from '#lib/snippets.gen.js'
 			<div class="badge badge-primary mb-4">C# LINQ-style queries in TypeScript</div>
 			<h1 class="text-5xl font-bold">linq.ts</h1>
 			<p class="py-6 text-lg opacity-80">
-				One composable API over in-memory rows and SQL — extended into a complete ORM with CUD writes. Write the query once — run it
+				One composable API over in-memory rows, SQL, and the browser — extended into a complete ORM with CUD writes. Write the query once — run it
 				against arrays with <code>@linq.ts/core</code>, against Postgres/SQLite with
-				<code>@linq.ts/knex</code>, or spell it as a comprehension with <code>@linq.ts/lq</code>.
+				<code>@linq.ts/knex</code>, against IndexedDB with <code>@linq.ts/idb</code>,
+				or spell it as a comprehension with <code>@linq.ts/lq</code>.
 			</p>
 			<div class="flex gap-2 justify-center flex-wrap">
 				<a href="/install" class="btn btn-primary">Get started</a>
@@ -39,6 +40,15 @@ import { codeHtml } from '#lib/snippets.gen.js'
 			<p class="opacity-70 text-sm">One statement per terminal, <code>toSQL()</code> inspection, cursor streaming, statement budgets.</p>
 			<div class="card-actions justify-end">
 				<a href="/knex/provider" class="btn btn-sm">Knex</a>
+			</div>
+		</div>
+	</div>
+	<div class="card bg-base-100 border border-base-200">
+		<div class="card-body">
+			<h2 class="card-title">IndexedDB</h2>
+			<p class="opacity-70 text-sm">Browser-first provider — IDBKeyRange pushdown, cursor streaming, readwrite writes.</p>
+			<div class="card-actions justify-end">
+				<a href="/idb/provider" class="btn btn-sm">IndexedDB</a>
 			</div>
 		</div>
 	</div>

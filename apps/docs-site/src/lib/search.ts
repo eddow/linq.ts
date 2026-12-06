@@ -110,6 +110,27 @@ export const searchIndex: SearchEntry[] = [
 			'diagnostics executedQueries budget unsupported materialize error catalog boolean marker case when',
 	},
 	{
+		href: '/idb/provider',
+		label: 'Provider setup',
+		group: 'IndexedDB',
+		keywords:
+			'indexeddb idb provider setup browser store from keyPath schema onupgradeneeded version fake-indexeddb IndexedDbProvider',
+	},
+	{
+		href: '/idb/queries',
+		label: 'Queries & key ranges',
+		group: 'IndexedDB',
+		keywords:
+			'idb keyrange IDBKeyRange only bound cursor index keyPath deferred streaming take ordering paging reverse client-side fallback',
+	},
+	{
+		href: '/idb/writes',
+		label: 'Writes',
+		group: 'IndexedDB',
+		keywords:
+			'idb writes store execute readwrite insert update delete upsert mergeFrom transaction commit rollback',
+	},
+	{
 		href: '/lq/syntax',
 		label: 'LQ syntax',
 		group: 'LQ DSL',

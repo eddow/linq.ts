@@ -27,6 +27,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 			<ul class="list-disc list-inside text-sm opacity-80 space-y-1">
 				<li><code>@linq.ts/core</code> — always: <code>QuerySource</code> shape + in-memory roots</li>
 				<li><code>@linq.ts/knex</code> — when you query SQL (knex peer)</li>
+				<li><code>@linq.ts/idb</code> — when you query IndexedDB in the browser</li>
 				<li><code>@linq.ts/lq</code> — when you want comprehensions (+ <code>./plugin</code> at build time)</li>
 			</ul>
 		</div>

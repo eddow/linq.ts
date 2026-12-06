@@ -11,7 +11,7 @@
 	"scripts": {
 		"dev": "concurrently \"pnpm --filter @linq.ts/core dev\" \"pnpm --filter @linq.ts/knex dev\"",
 		"build": "pnpm -r build",
-		"biome": "biome check --write",
+		"biome": "biome check --write .",
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"test": "mocha",
 		"check:imports": "node scripts/check-static-imports.mjs",

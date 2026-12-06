@@ -126,6 +126,211 @@ export interface TransactionalCUD<Handle = unknown> extends CUD<Handle> {
 }
 
 /**
+ * Transaction with scoped reads over declared writable targets.
+ *
+ * `query(target)` reads the transaction's staged view (memory) or its
+ * connection (SQL) for a target declared at creation. Scoped queries observe
+ * the transaction's own writes, share staged state across aliases of the same
+ * handle, and reject execution after settlement — including queries derived
+ * before settlement and iterators already in progress.
+ *
+ * Additive: existing `Transaction` implementations keep working; providers
+ * opt in by also implementing {@link ScopedTransactionalCUD}.
+ */
+export interface ScopedTransaction<Handle = unknown> extends Transaction<Handle> {
+	/**
+	 * Query the transaction's scoped view of a writable root.
+	 *
+	 * @param target - writable root declared for this transaction (must share this executor's `owner`)
+	 * @returns `QuerySource` over the scoped view (guarded: rejects after settlement)
+	 * @throws when the transaction is settled, or the target belongs to another executor
+	 */
+	query<Entry extends object>(target: WriteTarget<Entry, Handle>): QuerySource<Entry>
+}
+
+/**
+ * Executor capable of declared-target scoped transactions for direct roots.
+ *
+ * `beginScopedTransaction(targets)` opens a transaction scoped to exactly the
+ * given writable roots. All targets must be writable and share this
+ * executor's `owner`; invalid targets reject before any mutation. The
+ * returned {@link ScopedTransaction} exposes `query(target)` over the scoped
+ * view. Existing `beginTransaction()` callers remain supported.
+ *
+ * Additive: providers implement this alongside `TransactionalCUD`; engines
+ * probe for it to conditionally expose `transaction()`.
+ */
+export interface ScopedTransactionalCUD<Handle = unknown> extends TransactionalCUD<Handle> {
+	/**
+	 * Start a transaction scoped to the declared writable targets.
+	 *
+	 * @param targets - writable roots this transaction may read/write (ownership validated)
+	 * @returns a new scoped transaction bound to this executor's owner
+	 * @throws when any target belongs to another executor
+	 */
+	beginScopedTransaction(
+		targets: readonly WriteTarget<object, Handle>[]
+	): Promise<ScopedTransaction<Handle>>
+}
+
+/** Probe for the additive scoped-transaction capability (engines use this, never `instanceof`). */
+export function hasScopedTransactions<Handle>(
+	executor: CUD<Handle>
+): executor is CUD<Handle> & ScopedTransactionalCUD<Handle> {
+	return (
+		executor != null &&
+		typeof (executor as Partial<ScopedTransactionalCUD<Handle>>).beginScopedTransaction ===
+			'function'
+	)
+}
+
+/**
+ * Combinator method names on `QuerySource` that return another query
+ * (deferred). Everything else function-valued is treated as a terminal or
+ * inspection and is settlement-guarded.
+ */
+const SCOPED_COMBINATORS: ReadonlySet<string> = new Set([
+	'where',
+	'whereIndexed',
+	'select',
+	'selectIndexed',
+	'concat',
+	'union',
+	'unionBy',
+	'intersect',
+	'intersectBy',
+	'except',
+	'exceptBy',
+	'distinctBy',
+	'reverse',
+	'append',
+	'prepend',
+	'skipWhile',
+	'takeWhile',
+	'skipLast',
+	'takeLast',
+	'chunk',
+	'zip',
+	'selectMany',
+	'groupJoin',
+	'orderBy',
+	'orderByDescending',
+	'thenBy',
+	'thenByDescending',
+	'skip',
+	'take',
+	'distinct',
+	'join',
+	'groupBy',
+	'aggregateBy',
+	'order',
+	'orderDescending',
+	'countBy',
+	'defaultIfEmpty',
+	'cast',
+	'ofType',
+])
+
+/** Inspection helpers that compile without executing — allowed after settlement. */
+const SCOPED_INSPECTION: ReadonlySet<string> = new Set(['toSQL', 'toQueryPlan'])
+
+function scopedSettledError(): Error {
+	return new Error('Transaction query has settled; scoped reads are no longer available.')
+}
+
+function isScopedQueryLike(value: unknown): value is QuerySource<never> {
+	return (
+		value != null &&
+		typeof (value as { toArray?: unknown }).toArray === 'function' &&
+		typeof (value as { where?: unknown }).where === 'function'
+	)
+}
+
+/**
+ * Guard a scoped transaction query so every terminal/iterator execution
+ * rejects after settlement, while derived queries created before settlement
+ * stay guarded through cloning.
+ *
+ * Combinators return recursively guarded queries; terminals throw (sync) or
+ * reject (async callers `await` the throw) once `isSettled()` is true.
+ * Async/sync iterators check settlement on every `next()`, so iteration
+ * already in progress also rejects after commit/rollback. `toSQL()` /
+ * `toQueryPlan()` remain available for inspection.
+ *
+ * @param source - scoped query to guard (memory staged view or transaction-connection query)
+ * @param isSettled - reads the owning transaction's settlement flag
+ * @returns guarded query sharing the same owner and settlement lifecycle
+ */
+export function guardScopedQuery<Entry>(
+	source: QuerySource<Entry>,
+	isSettled: () => boolean
+): QuerySource<Entry> {
+	const wrap = <T>(inner: T): T => {
+		if (!isScopedQueryLike(inner)) return inner
+		return new Proxy(inner as object, handler) as unknown as T
+	}
+	const handler: ProxyHandler<object> = {
+		get(target, prop, _receiver) {
+			if (prop === Symbol.asyncIterator) {
+				return () => {
+					const inner = (target as QuerySource<Entry>)[Symbol.asyncIterator]()
+					const it = inner as AsyncIterator<Entry>
+					return {
+						next: (...args: unknown[]) => {
+							if (isSettled()) return Promise.reject(scopedSettledError())
+							return Promise.resolve(it.next(...(args as [])))
+						},
+						return: it.return?.bind(it),
+						throw: it.throw?.bind(it),
+						[Symbol.asyncIterator]() {
+							return this
+						},
+					}
+				}
+			}
+			if (prop === Symbol.iterator) {
+				return () => {
+					const sync = (target as unknown as Iterable<Entry>)[Symbol.iterator]()
+					const it = sync as Iterator<Entry>
+					return {
+						next: (...args: unknown[]) => {
+							if (isSettled()) throw scopedSettledError()
+							return it.next(...(args as []))
+						},
+						return: it.return?.bind(it),
+						throw: it.throw?.bind(it),
+						[Symbol.iterator]() {
+							return this
+						},
+					}
+				}
+			}
+			if (prop === 'syncSource') {
+				return wrap(Reflect.get(target, prop, target))
+			}
+			const value = Reflect.get(target, prop, target)
+			if (typeof value !== 'function') return value
+			const name = prop as string
+			if (SCOPED_COMBINATORS.has(name)) {
+				return (...args: unknown[]) =>
+					wrap((value as (...a: unknown[]) => unknown).apply(target, args))
+			}
+			if (SCOPED_INSPECTION.has(name)) {
+				return (...args: unknown[]) => (value as (...a: unknown[]) => unknown).apply(target, args)
+			}
+			return (...args: unknown[]) => {
+				if (isSettled()) throw scopedSettledError()
+				return wrap((value as (...a: unknown[]) => unknown).apply(target, args))
+			}
+		},
+		has(target, prop) {
+			return Reflect.has(target, prop)
+		},
+	}
+	return wrap(source)
+}
+
+/**
  * Shared validation for engines and providers before a write is performed.
  * Rejects whole-table `update`/`delete` (empty object match) without explicit opt-in.
  *

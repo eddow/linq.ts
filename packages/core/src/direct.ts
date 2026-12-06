@@ -5,11 +5,22 @@
 
 export type {
 	CUD,
+	guardScopedQuery,
 	Match,
 	Patch,
+	ScopedTransaction,
+	ScopedTransactionalCUD,
 	Transaction,
 	TransactionalCUD,
 	WriteCommand,
 	WriteTarget,
 } from './cud'
-export { type DirectProvider, type DirectWrites, directCrud } from './direct-crud'
+export {
+	type DirectProvider,
+	type DirectTable,
+	type DirectTransactionTargets,
+	type DirectWrites,
+	directCrud,
+	type EntryOfTarget,
+	type WithDirectTransaction,
+} from './direct-crud'

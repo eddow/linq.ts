@@ -16,6 +16,7 @@ export const snippets: Record<string, SnippetSource> = {
 		code: `npm install @linq.ts/core
 # only what you read from — add a provider when you need one
 npm install @linq.ts/knex   # SQL provider (knex peer)
+npm install @linq.ts/idb    # IndexedDB provider (browser)
 npm install @linq.ts/lq      # comprehension DSL (optional)`,
 	},
 	'install-library': {
@@ -24,6 +25,7 @@ npm install @linq.ts/lq      # comprehension DSL (optional)`,
 
 # then add what the app reads from:
 npm install @linq.ts/knex     # SQL via knex
+npm install @linq.ts/idb      # IndexedDB in the browser
 npm install @linq.ts/lq        # lq\`...\` comprehensions`,
 	},
 	'home-dev': {
@@ -212,6 +214,31 @@ await staff.mergeFrom(from(newHires), (t, s) => t.id === s.id, {
 	whenNotMatched: (s) => ({ ...s, hired: true }),
 })`,
 	},
+	'direct-transaction-mem': {
+		lang: 'ts',
+		code: `// one atomic callback over named roots — reads observe staged writes,
+// commit persists both, a throw rolls everything back
+await provider.transaction({ users, audit }, async ({ users, audit }) => {
+	await users.insert([{ id: 2, name: 'Bo' }])
+	await audit.insert([{ id: 1, event: 'hire' }])
+	return await users.count()
+})`,
+	},
+	'direct-transaction-knex': {
+		lang: 'ts',
+		code: `import { directCrud } from '@linq.ts/core/direct'
+import { KnexCrudProvider } from '@linq.ts/knex'
+
+const dbq = directCrud(new KnexCrudProvider(db))
+const users = dbq.table<User>('users')
+const audit = dbq.table<Audit>('audit')
+
+// same shape as memory — writable table() roots work as named targets
+await dbq.transaction({ users, audit }, async ({ users, audit }) => {
+	await users.insert([{ name: 'Bo', age: 41 }])
+	await audit.insert([{ event: 'hire' }])
+})`,
+	},
 	'knex-provider': {
 		lang: 'ts',
 		code: `import knex from 'knex'
@@ -297,5 +324,77 @@ pnpm check:grammars`,
 		"plugins": [{ "name": "@linq.ts/lq-editors", "tagName": "lq" }]
 	}
 }`,
+	},
+	'idb-provider': {
+		lang: 'ts',
+		code: `import { IndexedDbProvider } from '@linq.ts/idb'
+
+const provider = new IndexedDbProvider({
+	dbName: 'app-db',
+	version: 1,
+	stores: {
+		users: { keyPath: 'id', indexes: [{ name: 'by-age', keyPath: 'age' }] },
+	},
+})
+
+// from() starts a read-only root over one store —
+// store() starts the writable root for CUD (same store, same handle)
+const rows = await provider.from<User>('users').toArray()
+const users = provider.store<User>('users')`,
+	},
+	'idb-query': {
+		lang: 'ts',
+		code: `// same LINQ surface as in-memory: deferred until the terminal
+const rows = await provider
+	.from<User>('users')
+	.where((u) => u.age > 25)
+	.orderBy((u) => u.age)
+	.select((u) => ({ name: u.name }))
+	.toArray()
+// [{ name: 'Ada' }] — in-memory parity (stableKey value-equality,
+// InvalidOperationException on empty single/first)`,
+	},
+	'idb-keyrange': {
+		lang: 'ts',
+		code: `// equality / range on the keyPath or a declared index lowers to IDBKeyRange
+await provider.from<User>('users').where((u) => u.id === 3).toArray()
+// -> store cursor with IDBKeyRange.only(3)
+
+await provider
+	.from<User>('users')
+	.where((u) => u.age >= 28 && u.age < 35)
+	.toArray()
+// -> index cursor on 'by-age' with IDBKeyRange.bound(28, 35)
+
+// anything else (||, method calls, non-indexed fields) scans the
+// store and filters client-side — never throws, never partial rows`,
+	},
+	'idb-stream': {
+		lang: 'ts',
+		code: `// AsyncIterable: cursor yields one-by-one, no full buffering
+for await (const u of provider.from<User>('users').take(5)) {
+	/* ... */
+}
+// take(n) stops the cursor early instead of draining the store`,
+	},
+	'idb-write': {
+		lang: 'ts',
+		code: `const users = provider.store<User>('users')
+
+await provider.execute(users, {
+	kind: 'insert',
+	rows: [{ id: 9, name: 'Ada', age: 36 }],
+})
+await provider.execute(users, {
+	kind: 'update',
+	match: { id: 9 },
+	patch: { age: 37 },
+})
+await provider.executeReturning(users, {
+	kind: 'delete',
+	match: (u) => u.age < 18,
+})
+// readwrite transactions on the same store; mergeFrom across
+// stores rejects explicitly — write per store instead`,
 	},
 }

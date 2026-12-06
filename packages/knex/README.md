@@ -37,7 +37,17 @@ await provider.executeReturning(users, { kind: 'delete', match: (u) => u.age < 1
 
 const trx = await provider.beginTransaction()
 await trx.execute(users, { kind: 'insert', rows: [{ name: 'Bo', age: 41 }] })
+// scoped read on the transaction connection: observes the staged insert,
+// rejects after commit/rollback (direct named transactions bind this)
+await trx.query(users).toArray()
 await trx.commit() // or await trx.rollback()
+
+// direct named transactions via db.table(name) writable roots:
+// import { directCrud } from '@linq.ts/core/direct'
+// const dbq = directCrud(provider)
+// await dbq.transaction({ users: dbq.table<User>('users') }, async ({ users }) => {
+//   await users.insert([{ name: 'Bo', age: 41 }])
+// })
 ```
 
 ## What lives where
