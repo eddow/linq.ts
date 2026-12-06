@@ -7,3 +7,4 @@ export { DirectQuerySource, empty, MemQuerySource, range, repeat } from './mem-l
 export * from './parse'
 export * from './query'
 export * from './utils'
+export * from './write-only'

@@ -1,7 +1,9 @@
 import { expect } from 'chai'
 import type { CUD, WriteTarget } from '../src'
 import { from, MemCrudProvider } from '../src'
+import { getWriteBinding, requireWriteBinding, WRITE_TARGET_BINDING } from '../src/cud'
 import { directCrud } from '../src/direct'
+import { normalizeWriteOptions, WriteOnlyQuerySource, writeOptions } from '../src/write-only'
 
 describe('directCrud', () => {
 	it('keeps direct methods bound to their executor', async () => {
@@ -247,5 +249,110 @@ describe('directCrud', () => {
 		} catch (e) {
 			expect(String((e as Error).message)).to.contain('settled')
 		}
+	})
+
+	describe('write-target dispatch binding (3.1)', () => {
+		it('publishes original handles and owner from direct roots', async () => {
+			const provider = directCrud(MemCrudProvider.instance)
+			const rows = [{ id: 1, gifts: 0 }]
+			const root = provider.from(rows)
+			const binding = getWriteBinding<{ id: number; gifts: number }, unknown>(root)
+			expect(binding, 'binding present').to.not.equal(undefined)
+			expect(binding!.handle).to.equal(rows)
+			expect(binding!.owner).to.equal(root.owner)
+			expect(WRITE_TARGET_BINDING in root).to.equal(true)
+			expect(
+				await binding!.execute({ kind: 'update', match: { id: 1 }, patch: { gifts: 2 } })
+			).to.equal(1)
+			expect(rows[0].gifts).to.equal(2)
+		})
+
+		it('rejects foreign and read-only targets', () => {
+			const provider = directCrud(MemCrudProvider.instance)
+			const foreign = MemCrudProvider.instance.from([{ id: 1 }])
+			expect(getWriteBinding(foreign)).to.equal(undefined)
+			expect(() => requireWriteBinding(foreign, provider.owner, 'update')).to.throw(
+				/writable engine root/
+			)
+			const readOnly = provider.from([1, 2] as unknown as { id: number }[])
+			expect(getWriteBinding(readOnly)).to.equal(undefined)
+			expect(getWriteBinding([{ id: 1 }])).to.equal(undefined)
+		})
+
+		it('rejects a foreign-owned binding on owner check', () => {
+			const second = ((): CUD<unknown> => {
+				return {
+					get owner() {
+						return this
+					},
+					async execute() {
+						return 1
+					},
+					async executeReturning() {
+						return []
+					},
+				}
+			})()
+			const provider = directCrud(MemCrudProvider.instance)
+			const composed = provider.from([{ id: 2 }])
+			expect(() =>
+				requireWriteBinding(composed, (second as { owner: object }).owner, 'insert')
+			).to.throw(/another CUD executor/)
+		})
+
+		it('selects the actual transaction executor for scoped roots', async () => {
+			const provider = directCrud(MemCrudProvider.instance)
+			const rows = [{ id: 1, gifts: 0 }]
+			await provider.transaction({ users: provider.from(rows) }, async ({ users }) => {
+				const binding = getWriteBinding(users)!
+				expect(binding.owner).to.equal((users as unknown as { owner: unknown }).owner)
+				expect(await binding.execute({ kind: 'insert', rows: [{ id: 2, gifts: 1 }] })).to.equal(1)
+				expect(await users.count()).to.equal(2)
+				expect(rows).to.have.length(1)
+			})
+			expect(rows).to.have.length(2)
+		})
+
+		it('exposes returning preflight matching provider capability', () => {
+			const provider = directCrud(MemCrudProvider.instance)
+			const root = provider.from([{ id: 1 }])
+			expect(getWriteBinding(root)!.supportsReturning()).to.equal(true)
+		})
+	})
+
+	describe('pending writeOptions configuration (3.2)', () => {
+		it('configures pending options and rejects read sources', async () => {
+			const cmd = new WriteOnlyQuerySource<{ n: number }>({
+				runCount: async () => 1,
+				runRows: async () => [{ n: 1 }],
+			})
+			const returned = writeOptions(cmd, { expected: 'one', allowFullTable: true })
+			expect(returned).to.equal(cmd)
+			expect(cmd.pendingWriteOptions.options).to.deep.equal({
+				expected: 'one',
+				allowFullTable: true,
+			})
+			writeOptions(cmd, { extra: { version: 3 } })
+			expect(cmd.pendingWriteOptions.options).to.deep.equal({
+				expected: 'one',
+				allowFullTable: true,
+				extra: { version: 3 },
+			})
+			const readSource = from([{ n: 1 }])
+			expect(() => writeOptions(readSource as never, { expected: 'one' })).to.throw(
+				/pending write-only command/
+			)
+		})
+
+		it('rejects unknown fields and late configuration', async () => {
+			const cmd = new WriteOnlyQuerySource<{ n: number }>({
+				runCount: async () => 1,
+				runRows: async () => [{ n: 1 }],
+			})
+			expect(() => normalizeWriteOptions({ bogus: 1 } as never)).to.throw(/unknown option/)
+			expect(() => writeOptions(cmd, { bogus: 1 } as never)).to.throw(/unknown option/)
+			await cmd.count()
+			expect(() => writeOptions(cmd, { expected: 'one' })).to.throw(/after execution starts/)
+		})
 	})
 })

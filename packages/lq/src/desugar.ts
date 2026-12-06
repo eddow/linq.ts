@@ -16,7 +16,19 @@
  *    non-primitive values fail explicitly instead of silently changing SQL.
  */
 
-import { from as coreFrom, type QuerySource } from '@linq.ts/core'
+import {
+	assertReadableSource,
+	from as coreFrom,
+	getWriteBinding,
+	isWriteOnlySource,
+	type PendingWriteOptions,
+	type QuerySource,
+	type QuerySource as QuerySourceShape,
+	requireWriteBinding,
+	type WriteCommandOptions,
+	WriteOnlyQuerySource,
+	type WriteTargetBinding,
+} from '@linq.ts/core'
 import {
 	parseGroupJoinResult,
 	parseGroupResult,
@@ -29,17 +41,22 @@ import {
 import { parse } from 'acorn'
 import {
 	assertNoDuplicateOutputKeys,
+	expandReceiverBody,
 	isBareRangeRef,
 	LqSyntaxError,
 	matchDefaultIfEmpty,
+	matchReceiverProjection,
+	mergeInsertSourceFrom,
 	normalizeSelectFragment,
 	parseLqBody,
 	sourcePlaceholderIndex,
 	splitFromFragment,
 	splitGroupFragment,
+	splitInsertHeadFragment,
 	splitJoinFragment,
 	splitLetFragment,
 	splitOrderbyKeys,
+	splitWriteTargetFragment,
 } from './parser'
 
 function fail(index: number, kind: string, fragment: string, message: string): never {
@@ -296,6 +313,18 @@ export interface LqOrderKey {
 	descending: boolean
 }
 
+export type LqWriteKind = 'update' | 'delete' | 'insert'
+
+export interface LqWriteHead {
+	op: LqWriteKind
+	/** Range variable (`update u in ...` / insert-source `from s in ...`); null for target-only insert. */
+	rangeVar: string | null
+	/** Index of the `${target}` placeholder at construction; expression text at compile. */
+	target: number | string
+	/** Insert-only: placeholder index of the readable insertion source (`-1` when constant). */
+	sourceIndex: number
+}
+
 export type LqEmitOp =
 	| { type: 'where' }
 	| { type: 'orderby'; keys: LqOrderKey[] }
@@ -324,7 +353,7 @@ export type LqEmitOp =
 	  }
 	| { type: 'group'; element: string; key: string; intoVar: string | null; scopeVar: string }
 	| { type: 'selectInto'; expr: string; intoVar: string }
-/** Structural analysis of a template: provider-free, values-free. */
+/** Structural analysis of a read template: provider-free, values-free. */
 export interface LqAnalysis {
 	rangeVar: string
 	sourceIndex: number
@@ -332,6 +361,716 @@ export interface LqAnalysis {
 	lets: Record<string, string>
 }
 
+/** Structural analysis of a write template for compile emission. */
+export interface LqWriteAnalysis {
+	op: LqWriteKind
+	/** Range variable (`update`/`delete` head) or null (target-only insert). */
+	rangeVar: string | null
+	/** Insertion-source variable or null (constant insert). */
+	sourceVar: string | null
+	/** Expression index of the write-target placeholder. */
+	targetIndex: number
+	/** Expression index of the insertion-source placeholder (-1 when constant). */
+	sourceIndex: number
+	/** `where` fragment texts in source order (NUL markers intact). */
+	wheres: string[]
+	/** Normalized terminal object selection (receiver-expanded); null for delete. */
+	selectFrag: string | null
+}
+
+/** Terminal select shared checks: non-empty object literal only. */
+function checkWriteSelectObject(
+	frag: string,
+	clauseIndex: number,
+	kind: string,
+	originalText: string
+): void {
+	// Value placeholders are legal inside write object selects (constant and
+	// sourced inserts, computed patches bind primitives inline) — the
+	// `noMarkers` read rule applies to expression positions elsewhere. Static
+	// validation parses the fragment with markers masked to spaces; runtime
+	// builders inline the actual values (see `inlinePlaceholders`).
+	const masked = frag.replace(/\0\d+\0/g, '0')
+	try {
+		parse(`(function(){ return (${masked}); })`, { ecmaVersion: 2020 })
+	} catch (e) {
+		fail(clauseIndex, kind, originalText, `selection does not parse (${(e as Error).message})`)
+	}
+	assertNoDuplicateOutputKeys(masked, clauseIndex, kind, originalText)
+	if (!frag.trim().startsWith('{')) {
+		fail(
+			clauseIndex,
+			kind,
+			originalText,
+			'the terminal `select` must be an object literal (`select { … }`) — scalar projections are not supported for writes'
+		)
+	}
+}
+
+/** Eager head error when the target is a write-only command source. */
+function failWriteTargetIsCommand(op: string, targetIdx: number): never {
+	throw new Error(
+		`lq ${op}: write target \${${targetIdx}} is a write-only command source — ` +
+			`pass a writable engine root (directCrud(provider).from(...)/table(...)/store(...)) instead.`
+	)
+}
+
+/** Eager head error for non-binding targets (raw roots, arrays, read sources). */
+function failWriteTargetNoBinding(op: string, targetIdx: number, targetValue: unknown): never {
+	const got =
+		targetValue === null
+			? 'null'
+			: Array.isArray(targetValue)
+				? 'Array'
+				: typeof targetValue === 'object'
+					? 'object'
+					: typeof targetValue
+	throw new Error(
+		`lq ${op}: write target \${${targetIdx}} must be a writable engine root with a write-target binding (got ${got}); ` +
+			`compose it via directCrud(provider).from(...)/table(...)/store(...).`
+	)
+}
+
+/** Write template plan captured once at construction (no evaluation). */
+interface WritePlanSpec {
+	op: LqWriteKind
+	rangeVar: string | null
+	sourceVar: string | null
+	targetIdx: number
+	sourceIdx: number
+	wheres: string[]
+	selectFrag: string | null
+}
+
+/** Shared structural parse of a write template (no identifier/expression binding). */
+function parseWriteTemplate(
+	body: string,
+	valuesLength: number
+): {
+	spec: {
+		op: LqWriteKind
+		rangeVar: string | null
+		targetRef: number
+		sourceVar: string | null
+		sourceRef: number
+	}
+	shape: { wheres: string[]; selectFrag: string | null }
+	scopeVars: Set<string>
+} {
+	const parsed = parseLqBody(body, valuesLength)
+	const clauses = parsed.clauses
+	if (parsed.maxPlaceholder >= valuesLength) {
+		throw new LqSyntaxError(
+			clauses.length,
+			'select',
+			'',
+			`lq: template references \${${parsed.maxPlaceholder}} but only ${valuesLength} value(s) were supplied`
+		)
+	}
+	const mergedHead =
+		clauses[0].kind === 'insert'
+			? mergeInsertSourceFrom(clauses[0].text.trim(), clauses.slice(1))
+			: { headText: clauses[0].text.trim(), consumed: 0 }
+	const headForValidation = { ...clauses[0], text: mergedHead.headText }
+	const spec = validateWriteHead(headForValidation, valuesLength)
+	const scopeVars = new Set<string>()
+	if (spec.rangeVar) scopeVars.add(spec.rangeVar)
+	if (spec.sourceVar) {
+		if (scopeVars.has(spec.sourceVar))
+			fail(
+				clauses[0].index,
+				clauses[0].kind,
+				clauses[0].text,
+				`insertion source variable '${spec.sourceVar}' shadows the target variable`
+			)
+		scopeVars.add(spec.sourceVar)
+	}
+	const shape = validateWriteClauses(
+		spec.op,
+		clauses[0].index,
+		clauses[0].kind,
+		clauses[0].text,
+		clauses.slice(1 + mergedHead.consumed),
+		scopeVars
+	)
+	return { spec, shape, scopeVars }
+}
+
+/**
+ * Provider-free structural analysis of a write template for compile emission.
+ * Mirrors `desugarWrite`'s structural pass (head validation, clause sequence,
+ * receiver normalization) but binds no identifier/expression values: fragment
+ * parseability is checked with markers masked, and dynamic source-kind checks
+ * stay runtime-authoritative. Returns null for unsupported emission shapes so
+ * compile mode can fall back to the runtime tag.
+ */
+export function analyzeWriteStructure(body: string, valuesLength: number): LqWriteAnalysis | null {
+	try {
+		const { spec, shape } = parseWriteTemplate(body, valuesLength)
+		return {
+			op: spec.op,
+			rangeVar: spec.rangeVar,
+			sourceVar: spec.sourceVar,
+			targetIndex: spec.targetRef,
+			sourceIndex: spec.sourceRef,
+			wheres: [...shape.wheres],
+			selectFrag: shape.selectFrag,
+		}
+	} catch {
+		return null
+	}
+}
+
+/** Validate a write template without executing: same structural + expression checks as runtime. */
+export function validateWriteTemplate(body: string, values: unknown[]): void {
+	const { spec, shape, scopeVars } = parseWriteTemplate(body, values.length)
+	const lets = new Map<string, string>()
+	for (const frag of shape.wheres) {
+		const inlined = inlinePlaceholders(frag, values, 1, 'where')
+		checkIdents(inlined, scopeVars, lets, new Set(), 1, 'where')
+		try {
+			parse(`(function(){ return (${applyLets(inlined, lets)}); })`, { ecmaVersion: 2020 })
+		} catch (e) {
+			fail(1, 'where', frag, `expression does not parse (${(e as Error).message})`)
+		}
+	}
+	if (shape.selectFrag) {
+		const inlinedSelect = inlinePlaceholders(shape.selectFrag, values, 1, 'select')
+		checkIdents(inlinedSelect, scopeVars, lets, new Set(), 1, 'select')
+	}
+	void spec
+}
+
+/** Validate an operation-first write head; returns target/source refs. */
+function validateWriteHead(
+	head: { index: number; kind: string; text: string },
+	valuesLength: number
+): {
+	op: LqWriteKind
+	rangeVar: string | null
+	targetRef: number
+	sourceVar: string | null
+	sourceRef: number
+} {
+	const headFrag = head.text.trim()
+	const op = head.kind as LqWriteKind
+	if (op === 'update' || op === 'delete') {
+		const parts = splitWriteTargetFragment(headFrag)
+		if (!parts)
+			fail(
+				head.index,
+				head.kind,
+				head.text,
+				op === 'update'
+					? 'expected `update <var> in ${target} [where …] [select { … }]`'
+					: 'expected `delete <var> in ${target} [where …]`'
+			)
+		const idx = sourcePlaceholderIndex(parts.source)
+		if (idx === null)
+			fail(
+				head.index,
+				head.kind,
+				head.text,
+				'the write target must be exactly one ${...} placeholder'
+			)
+		if (idx >= valuesLength)
+			fail(
+				head.index,
+				head.kind,
+				head.text,
+				`placeholder \${${idx}} is out of range (${valuesLength} value(s) supplied)`
+			)
+		return { op, rangeVar: parts.rangeVar, targetRef: idx, sourceVar: null, sourceRef: -1 }
+	}
+	const parts = splitInsertHeadFragment(headFrag)
+	if (!parts)
+		fail(
+			head.index,
+			head.kind,
+			head.text,
+			'expected `insert in ${target} [from <var> in ${source} …] select { … }`'
+		)
+	const idx = sourcePlaceholderIndex(parts.target)
+	if (idx === null)
+		fail(
+			head.index,
+			head.kind,
+			head.text,
+			'the write target must be exactly one ${...} placeholder'
+		)
+	if (idx >= valuesLength)
+		fail(
+			head.index,
+			head.kind,
+			head.text,
+			`placeholder \${${idx}} is out of range (${valuesLength} value(s) supplied)`
+		)
+	let sourceVar: string | null = null
+	let sourceRef = -1
+	if (parts.source !== null) {
+		const sIdx = sourcePlaceholderIndex(parts.source)
+		if (sIdx === null)
+			fail(
+				head.index,
+				head.kind,
+				head.text,
+				'the insertion source must be exactly one ${...} placeholder (`from <var> in ${src}`)'
+			)
+		if (sIdx >= valuesLength)
+			fail(
+				head.index,
+				head.kind,
+				head.text,
+				`placeholder \${${sIdx}} is out of range (${valuesLength} value(s) supplied)`
+			)
+		if (sIdx === idx)
+			fail(head.index, head.kind, head.text, 'the insertion source must differ from the target')
+		sourceVar = parts.sourceVar
+		sourceRef = sIdx
+	}
+	return { op, rangeVar: null, targetRef: idx, sourceVar, sourceRef }
+}
+
+/** Validate write middle clauses; returns filters + terminal shape. */
+function validateWriteClauses(
+	op: LqWriteKind,
+	headIndex: number,
+	headKind: string,
+	headText: string,
+	tail: { index: number; kind: string; text: string }[],
+	scopeVars: Set<string>
+): { wheres: string[]; selectFrag: string | null; consumed: number } {
+	const rest = tail
+	const consumed = 0
+	const wheres: string[] = []
+	let selectFrag: string | null = null
+	let selectSeen = false
+	for (const clause of rest) {
+		const { index, kind, text } = clause
+		const frag = text.trim()
+		if (kind === 'where') {
+			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			if (/\bfrom\b/.test(maskStrings(frag)))
+				fail(
+					index,
+					kind,
+					text,
+					'subqueries (`from … select` inside an expression) are not supported — materialize with toArray() first'
+				)
+			wheres.push(frag)
+			continue
+		}
+		if (kind === 'select') {
+			if (selectSeen) fail(index, kind, text, 'only one terminal `select` is allowed')
+			if (op === 'delete')
+				fail(
+					index,
+					kind,
+					text,
+					'`delete` takes no terminal `select` — the command deletes matched rows'
+				)
+			const normalized = normalizeSelectFragment(frag, scopeVars, index, kind, text)
+			checkWriteSelectObject(normalized, index, kind, text)
+			selectFrag = normalized
+			selectSeen = true
+			continue
+		}
+		if (kind === 'join' || kind === 'group' || kind === 'orderby')
+			fail(
+				index,
+				kind,
+				text,
+				`\`${kind}\` is not supported in a write template — use read composition or direct CUD`
+			)
+		if (['from', 'let', 'update', 'delete', 'insert'].includes(kind))
+			fail(index, kind, text, `\`${kind}\` is not supported in a write template`)
+		fail(index, kind, text, 'unsupported clause')
+	}
+	if ((op === 'update' || op === 'insert') && !selectSeen)
+		fail(
+			tail.length > 0 ? tail[tail.length - 1].index : headIndex,
+			tail.length > 0 ? tail[tail.length - 1].kind : headKind,
+			tail.length > 0 ? tail[tail.length - 1].text : headText,
+			op === 'update'
+				? 'an `update` requires a terminal object `select` (`select { … }`) describing the patch'
+				: 'an `insert` requires a terminal object `select` (`select { … }`) describing the record'
+		)
+	return { wheres, selectFrag, consumed }
+}
+
+/**
+ * Lower a validated write template to a deferred `WriteOnlyQuerySource`.
+ * Construction captures placeholder values once and performs no reads or
+ * writes; result modes bind at consumption. The binding re-resolves at
+ * execution so transaction ownership is always authoritative.
+ */
+function desugarWrite<Output>(body: string, values: unknown[]): DesugarPlan<Output> {
+	const { spec, shape } = parseWriteTemplate(body, values.length)
+	const lets = new Map<string, string>()
+	for (const frag of shape.wheres) {
+		const inlined = inlinePlaceholders(frag, values, 1, 'where')
+		checkIdents(inlined, scopeVarsOf(spec), lets, new Set(), 1, 'where')
+		try {
+			parse(`(function(){ return (${applyLets(inlined, lets)}); })`, { ecmaVersion: 2020 })
+		} catch (e) {
+			fail(1, 'where', frag, `expression does not parse (${(e as Error).message})`)
+		}
+	}
+	if (shape.selectFrag) {
+		const inlinedSelect = inlinePlaceholders(shape.selectFrag, values, 1, 'select')
+		checkIdents(inlinedSelect, scopeVarsOf(spec), lets, new Set(), 1, 'select')
+	}
+	const planSpec: WritePlanSpec = {
+		op: spec.op,
+		rangeVar: spec.rangeVar,
+		sourceVar: spec.sourceVar,
+		targetIdx: spec.targetRef,
+		sourceIdx: spec.sourceRef,
+		wheres: [...shape.wheres],
+		selectFrag: shape.selectFrag,
+	}
+	return {
+		clauseCount: shape.wheres.length + 2,
+		run() {
+			const targetValue = values[planSpec.targetIdx]
+			const sourceValue = planSpec.sourceIdx >= 0 ? values[planSpec.sourceIdx] : undefined
+			if (isWriteOnlySource(targetValue)) failWriteTargetIsCommand(planSpec.op, planSpec.targetIdx)
+			if (getWriteBinding(targetValue) === undefined)
+				failWriteTargetNoBinding(planSpec.op, planSpec.targetIdx, targetValue)
+			const pending: PendingWriteOptions = { options: null }
+			return buildWriteSource<Output>(planSpec, targetValue, sourceValue, pending, values)
+		},
+	}
+}
+
+function scopeVarsOf(spec: { rangeVar: string | null; sourceVar: string | null }): Set<string> {
+	const scopeVars = new Set<string>()
+	if (spec.rangeVar) scopeVars.add(spec.rangeVar)
+	if (spec.sourceVar) scopeVars.add(spec.sourceVar)
+	return scopeVars
+}
+
+/**
+ * Shared deferred write constructor for runtime + compiled templates.
+ *
+ * Takes NUL-marked fragments (`wheres`, `selectFrag`) plus the placeholder
+ * `values` array, validates target/source kinds identically to the runtime
+ * tag (write-only rejection, binding requirement, readable-source checks at
+ * execution), and returns a lazy single-execution `WriteOnlyQuerySource`.
+ * Target/source expressions are evaluated once by the caller before invoking
+ * this helper; fragment lambdas are built at execution from the marked texts.
+ */
+export function constructLqWrite<Output>(args: {
+	op: LqWriteKind
+	rangeVar: string | null
+	sourceVar: string | null
+	targetValue: unknown
+	sourceValue: unknown
+	targetIndex: number
+	sourceIndex: number
+	wheres: string[]
+	selectFrag: string | null
+	values: unknown[]
+}): WriteOnlyQuerySource<Output> {
+	if (isWriteOnlySource(args.targetValue)) failWriteTargetIsCommand(args.op, args.targetIndex)
+	if (getWriteBinding(args.targetValue) === undefined)
+		failWriteTargetNoBinding(args.op, args.targetIndex, args.targetValue)
+	const planSpec: WritePlanSpec = {
+		op: args.op,
+		rangeVar: args.rangeVar,
+		sourceVar: args.sourceVar,
+		targetIdx: args.targetIndex,
+		sourceIdx: args.sourceIndex,
+		wheres: [...args.wheres],
+		selectFrag: args.selectFrag,
+	}
+	const pending: PendingWriteOptions = { options: null }
+	return buildWriteSource<Output>(
+		planSpec,
+		args.targetValue,
+		args.sourceValue,
+		pending,
+		args.values
+	)
+}
+
+/**
+ * Emit a single-evaluation `constructLqWrite({...})` call for a write analysis.
+ * `exprs` are the verbatim placeholder expressions in index order; each is
+ * evaluated exactly once into a `__vN` binding (matching runtime
+ * construction-time capture), while fragment lambdas stay deferred.
+ */
+export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): string {
+	// Every placeholder the fragments reference (target, insertion source,
+	// AND value placeholders in where/select) evaluates once into a
+	// `__s.__vN` binding carried in the `values` array — matching runtime
+	// construction-time capture where `values[i]` holds placeholder `${i}`.
+	const NUL = String.fromCharCode(0)
+	const referenced = new Set<number>([analysis.targetIndex])
+	if (analysis.sourceIndex >= 0) referenced.add(analysis.sourceIndex)
+	const collect = (s: string): void => {
+		let i = s.indexOf(NUL)
+		while (i !== -1) {
+			const end = s.indexOf(NUL, i + 1)
+			if (end !== -1) {
+				const n = Number(s.slice(i + 1, end))
+				if (Number.isInteger(n) && n >= 0) referenced.add(n)
+			}
+			i = s.indexOf(NUL, i + 1)
+		}
+	}
+	for (const w of analysis.wheres) collect(w)
+	if (analysis.selectFrag !== null) collect(analysis.selectFrag)
+	const decls = [...referenced]
+		.sort((a, b) => a - b)
+		.map((i) => `__v${i}: (${exprs[i] ?? 'undefined'})`)
+	const values = exprs.map((_, i) => (referenced.has(i) ? `__s.__v${i}` : 'undefined')).join(', ')
+	const q = (s: string | null): string => (s === null ? 'null' : JSON.stringify(s))
+	const wheres = `[${analysis.wheres.map((w) => JSON.stringify(w)).join(', ')}]`
+	// Fragment lambdas stay deferred inside `constructLqWrite`, which inlines
+	// the carried values exactly like the runtime tag — full parity.
+	return `((__s) => ((__v) => constructLqWrite({ op: ${JSON.stringify(analysis.op)}, rangeVar: ${q(analysis.rangeVar)}, sourceVar: ${q(analysis.sourceVar)}, targetValue: __v[${analysis.targetIndex}], sourceValue: ${analysis.sourceIndex >= 0 ? `__v[${analysis.sourceIndex}]` : 'undefined'}, targetIndex: ${analysis.targetIndex}, sourceIndex: ${analysis.sourceIndex}, wheres: ${wheres}, selectFrag: ${q(analysis.selectFrag)}, values: __v }))([${values}]))({ ${decls.join(', ')} })`
+}
+function resolveLqWriteBinding(
+	targetValue: unknown,
+	op: string,
+	targetIdx: number
+): WriteTargetBinding<object, unknown> {
+	const binding = getWriteBinding<object, unknown>(targetValue)
+	if (!binding) {
+		throw new Error(
+			`lq ${op}: write target \${${targetIdx}} must be a writable engine root with a write-target binding; ` +
+				`raw read roots and arrays are invalid write targets.`
+		)
+	}
+	return requireWriteBinding<object, unknown>(targetValue, binding.owner, `lq ${op}`)
+}
+
+/** Empty-match-safe `Match`: AND of per-where fragments in source order. */
+function buildLqWriteMatch(
+	rangeVar: string | null,
+	wheres: string[],
+	clauseIndex: number,
+	values: unknown[]
+): Record<string, never> | ((row: never) => boolean) {
+	if (wheres.length === 0) return {}
+	// One combined lambda: the expression compiler parses a single arrow
+	// body, so AND the inlined fragments textually instead of closing over
+	// per-where lambdas (a closure over lambdas is not parseable SQL).
+	const inlined = wheres.map((frag) => inlineLqWriteWhere(frag, values, clauseIndex))
+	const combined = inlined.map((f) => `(${f})`).join(' && ')
+	const lambda = makeLambda([rangeVar as string], combined)
+	try {
+		parsePredicate(lambda as (entry: never) => boolean)
+	} catch (e) {
+		throw wrapParseError(e, clauseIndex, 'where', wheres.join(' / '))
+	}
+	return lambda as (row: never) => boolean
+}
+
+/** Inline value placeholders in a write filter; reject leaked target markers. */
+function inlineLqWriteWhere(frag: string, values: unknown[], clauseIndex: number): string {
+	return frag.replace(/\0(\d+)\0/g, (_m, n) => {
+		const v = values[Number(n)]
+		const vt = typeof v
+		if (vt !== 'number' && vt !== 'string' && vt !== 'boolean' && v !== null && v !== undefined)
+			throw wrapParseError(
+				new Error(`placeholder \${${n}} holds a non-primitive value in filter position`),
+				clauseIndex,
+				'where',
+				frag
+			)
+		if (v === undefined) return 'undefined'
+		if (v === null) return 'null'
+		return JSON.stringify(v)
+	})
+}
+
+/** Computed `Patch` from the terminal object select (projected fields only). */
+function buildLqWritePatch(
+	rangeVar: string,
+	selectFrag: string,
+	values: unknown[]
+): (row: never) => Record<string, unknown> {
+	const inlinedFrag = inlinePlaceholders(selectFrag, values, 1, 'select')
+	const m = matchReceiverProjection(inlinedFrag)
+	const expanded = m ? expandReceiverBody(m.receiver, m.body) : inlinedFrag
+	const lambda = makeLambda([rangeVar], `(${expanded})`) as (row: never) => Record<string, unknown>
+	try {
+		parseObject(lambda as (entry: never) => Record<string, unknown>)
+	} catch (e) {
+		throw wrapParseError(e, 1, 'select', selectFrag)
+	}
+	return (row: never): Record<string, unknown> => lambda(row) as Record<string, unknown>
+}
+
+/** Constant insert record: object literal evaluated once at execution. */
+function evalLqInsertRecord(selectFrag: string, values: unknown[]): Record<string, unknown> {
+	const inlinedFrag = inlinePlaceholders(selectFrag, values, 1, 'select')
+	const lambda = makeLambda([], `(${inlinedFrag})`) as () => Record<string, unknown>
+	try {
+		parseObject(lambda as (entry: never) => Record<string, unknown>)
+	} catch (e) {
+		throw wrapParseError(e, 1, 'select', selectFrag)
+	}
+
+	return lambda() as Record<string, unknown>
+}
+
+/** Read + project the insertion source once; provider insert runs after. */
+async function readLqInsertSource(
+	sourceValue: unknown,
+	sourceVar: string,
+	wheres: string[],
+	selectFrag: string,
+	op: string,
+	sourceIdx: number,
+	values: unknown[]
+): Promise<Record<string, unknown>[]> {
+	assertReadableSource(sourceValue, 'insert source')
+	// Insertion sources mirror `from()` roots: plain iterables (arrays/sets)
+	// plus query sources with `toArray`. Provider `from()` roots are query
+	// sources, so they flow through the same path.
+	let rows: unknown[]
+	if (
+		sourceValue != null &&
+		typeof (sourceValue as QuerySourceShape<unknown>).toArray === 'function'
+	) {
+		rows = (await (sourceValue as QuerySourceShape<unknown>).toArray()) as unknown[]
+	} else if (
+		sourceValue != null &&
+		typeof (sourceValue as Iterable<unknown>)[Symbol.iterator] === 'function' &&
+		typeof sourceValue !== 'string'
+	) {
+		rows = [...(sourceValue as Iterable<unknown>)]
+	} else {
+		throw new Error(
+			`lq ${op}: insertion source \${${sourceIdx}} must be Entry[] | SubQuerySource | QuerySource (got ${describeLqValue(sourceValue)})`
+		)
+	}
+	const inlinedSelect = inlinePlaceholders(selectFrag, values, 1, 'select')
+	const project = makeLambda([sourceVar], `(${inlinedSelect})`) as (
+		row: unknown
+	) => Record<string, unknown>
+	try {
+		parseObject(project as (entry: never) => Record<string, unknown>)
+	} catch (e) {
+		throw wrapParseError(e, 1, 'select', selectFrag)
+	}
+	const projected: Record<string, unknown>[] = []
+	for (const row of rows) {
+		let keep = true
+		for (const frag of wheres) {
+			const inlinedWhere = inlinePlaceholders(frag, values, 2, 'where')
+			const pred = makeLambda([sourceVar], inlinedWhere) as (row: unknown) => boolean
+			if (!pred(row)) {
+				keep = false
+				break
+			}
+		}
+		if (!keep) continue
+		projected.push(project(row))
+	}
+	return projected.map((record) => ({ ...record }))
+}
+
+function describeLqValue(v: unknown): string {
+	if (v === null) return 'null'
+	if (Array.isArray(v)) return `Array(${v.length})`
+	if (typeof v === 'object') return (v as object).constructor?.name ?? 'object'
+	return typeof v
+}
+
+/** Deferred write command against the captured target value. */
+function buildWriteSource<Output>(
+	plan: WritePlanSpec,
+	targetValue: unknown,
+	sourceValue: unknown,
+	pending: PendingWriteOptions,
+	writeValues: unknown[]
+): WriteOnlyQuerySource<Output> {
+	const runCount = async (): Promise<number> => {
+		const binding = resolveLqWriteBinding(targetValue, plan.op, plan.targetIdx)
+		const options = (pending.options ?? {}) as WriteCommandOptions
+		if (plan.op === 'update' || plan.op === 'delete') {
+			const match = buildLqWriteMatch(plan.rangeVar, plan.wheres, 2, writeValues)
+			const patch =
+				plan.op === 'update'
+					? buildLqWritePatch(plan.rangeVar as string, plan.selectFrag as string, writeValues)
+					: undefined
+			const command = {
+				...options,
+				kind: plan.op,
+				match,
+				...(plan.op === 'update' ? { patch } : {}),
+			} as never
+			return binding.execute(command)
+		}
+		if (plan.sourceIdx < 0) {
+			const record = evalLqInsertRecord(plan.selectFrag as string, writeValues)
+			return binding.execute({ ...options, kind: 'insert', rows: [record] } as never)
+		}
+		const records = await readLqInsertSource(
+			sourceValue,
+			plan.sourceVar as string,
+			plan.wheres,
+			plan.selectFrag as string,
+			plan.op,
+			plan.sourceIdx,
+			writeValues
+		)
+		return binding.execute({ ...options, kind: 'insert', rows: records } as never)
+	}
+	const runRows = async (): Promise<readonly Output[]> => {
+		const binding = resolveLqWriteBinding(targetValue, plan.op, plan.targetIdx)
+		const options = (pending.options ?? {}) as WriteCommandOptions
+		if (!binding.supportsReturning()) {
+			throw new Error(
+				`lq ${plan.op}: toArray() is not supported on this target — the provider cannot produce returning row snapshots for this command; use count()/await instead.`
+			)
+		}
+		if (plan.op === 'update' || plan.op === 'delete') {
+			const match = buildLqWriteMatch(plan.rangeVar, plan.wheres, 2, writeValues)
+			const patch =
+				plan.op === 'update'
+					? buildLqWritePatch(plan.rangeVar as string, plan.selectFrag as string, writeValues)
+					: undefined
+			const command = {
+				...options,
+				kind: plan.op,
+				match,
+				...(plan.op === 'update' ? { patch } : {}),
+			} as never
+			return binding.executeReturning(command) as unknown as Promise<readonly Output[]>
+		}
+		if (plan.sourceIdx < 0) {
+			const record = evalLqInsertRecord(plan.selectFrag as string, writeValues)
+			return binding.executeReturning({
+				...options,
+				kind: 'insert',
+				rows: [record],
+			} as never) as unknown as Promise<readonly Output[]>
+		}
+		const records = await readLqInsertSource(
+			sourceValue,
+			plan.sourceVar as string,
+			plan.wheres,
+			plan.selectFrag as string,
+			plan.op,
+			plan.sourceIdx,
+			writeValues
+		)
+		return binding.executeReturning({
+			...options,
+			kind: 'insert',
+			rows: records,
+		} as never) as unknown as Promise<readonly Output[]>
+	}
+	return new WriteOnlyQuerySource<Output>(
+		{ runCount, runRows },
+		{ owner: {}, pendingWriteOptions: pending }
+	)
+}
 export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Output> {
 	const parsed = parseLqBody(body, values.length)
 	const clauses = parsed.clauses
@@ -342,6 +1081,12 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 			'',
 			`lq: template references \${${parsed.maxPlaceholder}} but only ${values.length} value(s) were supplied`
 		)
+	}
+	// Operation-first write templates (`update/delete/insert` head) follow a
+	// separate lowering path -- see `desugarWrite`. Never mix read/write.
+	const firstKind: string | undefined = clauses[0]?.kind
+	if (firstKind === 'update' || firstKind === 'delete' || firstKind === 'insert') {
+		return desugarWrite<Output>(body, values)
 	}
 	// ---- structural validation pass (no provider needed) ----
 	const rangeVars = new Set<string>()

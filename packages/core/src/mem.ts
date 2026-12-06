@@ -19,6 +19,7 @@ import {
 } from './mem-linq'
 import type { IterableRoot, QueryProvider, QuerySource, SyncQuerySource } from './query'
 import { stableKey } from './query'
+import { assertReadableSource } from './write-only'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
 function cloneRow<Entry extends object>(row: Entry): Entry {
@@ -73,6 +74,7 @@ function resolvePatch<Entry extends object>(patch: Patch<Entry>, row: Entry): Pa
  * rejected before the target changes.
  */
 async function materializeMergeSource<Source>(source: QuerySource<Source>): Promise<Source[]> {
+	assertReadableSource(source, 'mergeFrom')
 	if (source == null || typeof (source as QuerySource<Source>).toArray !== 'function') {
 		throw new Error('mergeFrom source must be a query source with toArray().')
 	}

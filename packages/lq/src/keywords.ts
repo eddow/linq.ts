@@ -1,6 +1,11 @@
 /** Shared keyword tables for the `lq` comprehension DSL.
  * Single source of truth lives in `grammar-def.ts` (re-exported here for
  * granular imports); editors and the runtime must never hard-code keywords.
+ *
+ * NOTE: `CLAUSE_KEYWORDS` enumerates the READ clause subset (kept for
+ * historical granular imports). The full clause vocabulary — including the
+ * write heads `update`/`delete`/`insert` — lives in `GRAMMAR_DEF.clauses`.
+ * New code should import from `grammar-def.ts` (or `./grammars`) instead.
  */
 export const CLAUSE_KEYWORDS = [
 	'from',

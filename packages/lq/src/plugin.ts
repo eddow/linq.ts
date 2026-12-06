@@ -12,7 +12,16 @@
  * Never imported by the runtime entry (`index.ts`) — enforced by the
  * import-boundary test.
  */
-import { analyzeStructure, desugar, emitMethodCalls, type LqAnalysis } from './desugar'
+import { WRITE_TARGET_BINDING } from '@linq.ts/core'
+import {
+	analyzeStructure,
+	analyzeWriteStructure,
+	desugar,
+	emitMethodCalls,
+	emitWriteCall,
+	type LqAnalysis,
+	validateWriteTemplate,
+} from './desugar'
 import { markSourcePlaceholders, parseLqBody, splitPlaceholders } from './parser'
 
 export type { ParsedClause, ParsedQuery } from './parser'
@@ -20,8 +29,13 @@ export {
 	expandReceiverBody,
 	markSourcePlaceholders,
 	matchReceiverProjection,
+	mergeInsertSourceFrom,
 	parseLqBody,
 	sourcePlaceholderIndex,
+	splitFromFragment,
+	splitInsertHeadFragment,
+	splitTopLevelEntries,
+	splitWriteTargetFragment,
 } from './parser'
 
 export interface LqPluginOptions {
@@ -34,6 +48,8 @@ export interface LqCompiledTemplate {
 	end: number
 	code: string
 	map: { version: 3; sources: string[]; mappings: string }
+	/** True when the emission is a `constructLqWrite` write call (needs the helper import). */
+	write: boolean
 }
 
 export interface LqTemplateDiagnostic {
@@ -115,10 +131,24 @@ export function findLqTemplates(
 	return out
 }
 
-/** Validate one template body with the SAME desugar path as the runtime. */
+/**
+ * Validate one template body with the SAME desugar path as the runtime.
+ *
+ * Write templates (`update`/`delete`/`insert` heads) validate through the
+ * shared write path with stub values: source positions carry stub arrays
+ * while the target and insertion source carry stub objects with a fake
+ * write-target binding, so structural/expression diagnostics match the
+ * runtime tag. Dynamic source-kind checks stay runtime-authoritative
+ * (`constructLqWrite` re-validates kinds at construction).
+ */
 function validateBody(body: string): void {
 	const { marked, count } = markSourcePlaceholders(body)
 	const parsed = parseLqBody(marked, count)
+	const head = parsed.clauses[0]
+	if (head && (head.kind === 'update' || head.kind === 'delete' || head.kind === 'insert')) {
+		validateWriteBody(marked, count)
+		return
+	}
 	const markerRe = /\0(\d+)\0/g
 	const sourceIdx = new Set<number>()
 	for (const clause of parsed.clauses) {
@@ -139,6 +169,46 @@ function validateBody(body: string): void {
 	}
 	const stubs: unknown[] = Array.from({ length: count }, (_, i) => (sourceIdx.has(i) ? [] : 0))
 	desugar(marked, stubs).run()
+}
+
+/** Stub write-target binding so validation mirrors runtime checks without executing. */
+function stubWriteTarget(): unknown {
+	const owner = {}
+	const binding = {
+		handle: {},
+		owner,
+		execute: () => Promise.resolve(0),
+		executeReturning: () => Promise.resolve([]),
+		supportsReturning: () => true,
+	}
+	return new Proxy(
+		{},
+		{
+			get(t, p) {
+				if (p === WRITE_TARGET_BINDING) return binding
+				return Reflect.get(t as object, p)
+			},
+			has(t, p) {
+				if (p === WRITE_TARGET_BINDING) return true
+				return Reflect.has(t as object, p)
+			},
+		}
+	)
+}
+
+function validateWriteBody(marked: string, count: number): void {
+	const analysis = analyzeWriteStructure(marked, count)
+	if (!analysis) {
+		// Fall through to full validation for exact runtime diagnostics:
+		// numeric stubs fail the same placeholder/type checks as the runtime.
+		const stubs: unknown[] = Array.from({ length: count }, () => 0)
+		validateWriteTemplate(marked, stubs)
+		return
+	}
+	const stubs: unknown[] = Array.from({ length: count }, () => 0)
+	stubs[analysis.targetIndex] = stubWriteTarget()
+	if (analysis.sourceIndex >= 0) stubs[analysis.sourceIndex] = []
+	validateWriteTemplate(marked, stubs)
 }
 
 export function validateSource(source: string, id: string, tag = 'lq'): string[] {
@@ -171,13 +241,35 @@ export function validateSourceWithRanges(
 }
 
 /**
- * Compile one template body to its method-call chain, or null when it is
- * not statically analyzable (falls back to the runtime tag). Shares the
- * `analyzeStructure` gate with validation, so anything that compiles also
- * validates and vice versa.
+ * Compile one template body to its method-call chain (reads) or shared
+ * write-constructor call (writes), or null when it is not statically
+ * analyzable (falls back to the runtime tag). Shares the `analyzeStructure` /
+ * `analyzeWriteStructure` gates with validation, so anything that compiles
+ * also validates and vice versa.
+ *
+ * Write emission uses the shared `constructLqWrite` helper: every referenced
+ * placeholder expression (target, insertion source, AND value placeholders
+ * in where/select fragments) is spliced verbatim and evaluated once at
+ * construction into the carried values array (like the runtime tag),
+ * fragment lambdas stay deferred, and the same target / source guards run
+ * at construction and execution. Unsupported emission shapes (non-primitive
+ * value checks, dynamic-source failures) fall back to the runtime tag.
  */
 export function compileBody(body: string): string | null {
 	const { marked, exprs } = splitPlaceholders(body)
+	const writeAnalysis = analyzeWriteStructure(marked, exprs.length)
+	if (writeAnalysis) {
+		try {
+			// Emitted write must construct exactly as the runtime tag does.
+			const stubs: unknown[] = Array.from({ length: exprs.length }, () => 0)
+			stubs[writeAnalysis.targetIndex] = stubWriteTarget()
+			if (writeAnalysis.sourceIndex >= 0) stubs[writeAnalysis.sourceIndex] = []
+			validateWriteTemplate(marked, stubs)
+		} catch {
+			return null
+		}
+		return emitWriteCall(writeAnalysis, exprs)
+	}
 	const analysis = analyzeStructure(marked, exprs.length)
 	if (!analysis) return null
 	try {
@@ -198,17 +290,24 @@ function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
 	return Array.from({ length: count }, (_, i) => (srcs.has(i) ? [] : 0))
 }
 
-/** Compile every statically analyzable template in `source`. */
+/** Compile every statically analyzable template in `source`. Write emissions
+ * carry `write: true` so the transform can splice the shared-helper import. */
 export function compileSource(source: string, id: string, tag = 'lq'): LqCompiledTemplate[] {
 	const out: LqCompiledTemplate[] = []
 	for (const t of findLqTemplates(source, tag)) {
 		const chain = compileBody(t.body)
 		if (chain === null) continue
+		const { marked } = splitPlaceholders(t.body)
+		const head = parseLqBody(marked, 0).clauses[0]
+		const write =
+			head !== undefined &&
+			(head.kind === 'update' || head.kind === 'delete' || head.kind === 'insert')
 		out.push({
 			start: t.start,
 			end: t.end,
 			code: chain,
 			map: { version: 3, sources: [id], mappings: '' },
+			write,
 		})
 	}
 	return out
@@ -236,6 +335,17 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 				for (let k = compiled.length - 1; k >= 0; k--) {
 					const c = compiled[k]
 					result = result.slice(0, c.start) + c.code + result.slice(c.end)
+				}
+				// Write emissions call the shared helper: splice a guarded
+				// import so emitted files keep working without hand edits.
+				// Probe the *transformed* result for an existing helper import
+				// (not the pre-transform source: the old template text is gone).
+				if (compiled.some((c) => c.write) && !/constructLqWrite/.test(result)) {
+					const anchor = result.match(/^\s*import[^\n]*\n/)
+					const stmt = `import { constructLqWrite } from '@linq.ts/lq';\n`
+					result = anchor
+						? result.slice(0, anchor[0].length) + stmt + result.slice(anchor[0].length)
+						: stmt + result
 				}
 				return { code: result, map: compiled[0].map }
 			}

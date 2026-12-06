@@ -23,6 +23,7 @@ import {
 	throwOutOfRange,
 	validateIndexArg,
 } from './query'
+import { assertReadableSource } from './write-only'
 
 export { assertIterableRoot, type IterableRoot, stableKey } from './query'
 
@@ -249,6 +250,7 @@ function isAsyncSource<Entry>(other: unknown): other is QuerySource<Entry> {
 }
 
 function toRows<Entry>(other: SyncQuerySource<Entry> | IterableRoot<Entry>): Entry[] {
+	assertReadableSource(other, 'set operation other')
 	if (isSyncSource<Entry>(other)) return other.toArray()
 	assertIterableRoot(other as Iterable<Entry>, 'set operation other')
 	return [...(other as Iterable<Entry>)]
@@ -497,6 +499,9 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 	}
 	concat(other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
 		// Stays lazy: `other` is yielded at pull time (one-shot `other` consumed once).
+		// Static guard: a write-only source is ineligible even though its rows
+		// could be pulled lazily — composition must never consume a command.
+		assertReadableSource(other, 'concat')
 		if (isSyncSource<Entry>(other)) {
 			return this.cloneWithOp({
 				kind: 'concatAfter',
@@ -696,6 +701,9 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		function* flat(self: DirectQuerySource<Entry>): Generator<Output> {
 			for (const row of self.execute()) {
 				const inner = selector(row)
+				// Callback-produced sources are validated when yielded: a
+				// write-only command must not flow into the flattened stream.
+				assertReadableSource(inner, 'selectMany')
 				const it: Iterable<Output> =
 					inner instanceof DirectQuerySource ? inner.toArray() : (inner as Iterable<Output>)
 				yield* it
@@ -709,6 +717,7 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
 	): SyncQuerySource<Result> {
+		assertReadableSource(inner, 'groupJoin')
 		const self = this
 		function* gen(): Generator<Result> {
 			const innerRows = toRows(inner)
@@ -786,6 +795,7 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		result: (outer: Entry, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
 	): SyncQuerySource<Result> {
+		assertReadableSource(inner, 'join')
 		const self = this
 		function* joined(): Generator<Result> {
 			const innerRows = toRows(inner)
@@ -1003,6 +1013,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		return new MemQuerySource(source)
 	}
 	static from<Entry>(source: IterableRoot<Entry>, owner?: object): MemQuerySource<Entry> {
+		assertReadableSource(source, 'from')
 		assertIterableRoot(source as Iterable<Entry>, 'from')
 		return new MemQuerySource(new DirectQuerySource(source as Iterable<Entry>, [], owner))
 	}
@@ -1061,6 +1072,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		return Promise.resolve(this.directSource.contains(v))
 	}
 	sequenceEqual(o: QuerySource<Entry> | IterableRoot<Entry>): Promise<boolean> {
+		assertReadableSource(o, 'sequenceEqual')
 		// Async source: `toArray()` is a promise — but NOT a Node-22-generator-style
 		// iterable with a native `toArray` (those aren't query sources; see `isSyncSource`).
 		if (isAsyncSource(o))
@@ -1114,6 +1126,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		o: QuerySource<Other> | IterableRoot<Other>,
 		s: (a: Entry, b: Other) => Result
 	): QuerySource<Result> {
+		assertReadableSource(o, 'zip')
 		// Sync sources (DirectQuerySource / MemQuerySource via `syncSource`); anything
 		// else with a `toArray` fn that ISN'T a sync source is an async source — reject.
 		// (Node 22 generators have a native `toArray` but no `where`: plain iterables.)
@@ -1138,6 +1151,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	): QuerySource<Output> {
 		const mapped = (row: Entry): SyncQuerySource<Output> | Output[] | Iterable<Output> => {
 			const r = s(row)
+			assertReadableSource(r, 'selectMany')
 			// Sync sources (incl. DirectQuerySource) pass through; async sources with a
 			// promise `toArray` reject. (Node 22 iterables with a native `toArray` but
 			// no `where` are plain iterables, not sources.)
@@ -1167,6 +1181,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		ik: (inner: Inner) => Key,
 		r: (outer: Entry, group: SyncQuerySource<Inner>) => Result
 	): QuerySource<Result> {
+		assertReadableSource(inner, 'groupJoin')
 		// MemQuerySource inners passthrough via `syncSource`; DirectQuerySource IS sync;
 		// async sources (promise toArray, not iterable w/ native toArray) reject.
 		if (isSyncSource(inner))
@@ -1200,6 +1215,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		o: QuerySource<Entry> | IterableRoot<Entry>,
 		f: (rows: SyncQuerySource<Entry> | IterableRoot<Entry>) => SyncQuerySource<Entry>
 	): MemQuerySource<Entry> {
+		assertReadableSource(o, 'set operation other')
 		// Sync passthrough: DirectQuerySource IS a SyncQuerySource, and MemQuerySource
 		// exposes its pipeline via `syncSource`. (Checked first because Node 22+
 		// generators natively have `toArray()` — see `isSyncSource`.)
@@ -1245,6 +1261,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		r: (outer: Entry, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
 	): QuerySource<Result> {
+		assertReadableSource(inner, 'join')
 		if (isSyncSource(inner))
 			return new MemQuerySource<Result>(
 				(this.directSource as DirectQuerySource<Entry>).join(

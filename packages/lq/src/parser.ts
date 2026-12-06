@@ -128,6 +128,24 @@ function matchKeywordAt(_text: string, masked: string, pos: number, kw: string):
 		}
 		return /\s+[A-Za-z_]/.test(rest)
 	}
+	if (kw === 'update') {
+		// `update <var> in ${...}` (+ optional ` from s in ${...}` on insert heads
+		// handled under `insert` below) — bare `update` with no variable follows
+		// expression rules so `u.update` / `{ update: … }` never split clauses.
+		return /\s+[A-Za-z_][A-Za-z0-9_]*\s+in\b/.test(masked.slice(after))
+	}
+	if (kw === 'delete') {
+		// `delete <var> in ${...}` — same member/object-key guard as `update`.
+		return /\s+[A-Za-z_][A-Za-z0-9_]*\s+in\b/.test(masked.slice(after))
+	}
+	if (kw === 'insert') {
+		// `insert in ${...}` (+ optional ` from s in ${...}` second head) —
+		// no range variable on the head itself. `from` also lexes (see
+		// `mergeInsertSourceFrom`): after an `insert` clause the source
+		// `from` is consumed as a head continuation, not a read clause.
+		const rest = masked.slice(after)
+		return /\s+in\b/.test(rest)
+	}
 	if (kw === 'where' || kw === 'select' || kw === 'orderby') return true
 	return true
 }
@@ -222,11 +240,147 @@ export function splitFromFragment(fragment: string): { rangeVar: string; source:
 	return null
 }
 
+/** Split `update <var> in <target>` / `delete <var> in <target>` head fragments. */
+export function splitWriteTargetFragment(
+	fragment: string
+): { rangeVar: string; source: string } | null {
+	return splitFromFragment(fragment)
+}
+
+/**
+ * Merge a source-side `from <var> in <src>` clause back into a preceding
+ * `insert` head: the lexer splits `insert … from s in ${src}` into an
+ * `insert` clause plus a `from` clause — but inside a WRITE template that
+ * `from` is the insertion-source head continuation, not a read source.
+ * Returns the merged head text plus the number of extra clauses consumed
+ * (0 when the next clause is not a source continuation).
+ */
+export function mergeInsertSourceFrom(
+	headText: string,
+	tail: { index: number; kind: string; text: string }[]
+): { headText: string; consumed: number } {
+	if (tail.length === 0 || tail[0].kind !== 'from') return { headText, consumed: 0 }
+	const parts = splitFromFragment(tail[0].text.trim())
+	if (!parts) return { headText, consumed: 0 }
+	return { headText: `${headText} from ${parts.rangeVar} in ${parts.source}`, consumed: 1 }
+}
+
+/**
+ * Split an `insert in <target> [from <var> in <source>]` head fragment.
+ * The target occupies the primary position; an optional `from` tail names
+ * the readable insertion source (exactly one `${...}` placeholder).
+ */
+export function splitInsertHeadFragment(fragment: string): {
+	target: string
+	sourceVar: string | null
+	source: string | null
+} | null {
+	// `insert in <target> [from <var> in <source>]`: strip the leading target
+	// `in` FIRST, then the remainder is `<target> [from <var> in <source>]`.
+	// Without a `from`, the whole remainder is the target.
+	const headTail = fragment.trim()
+	const withoutIn = headTail.startsWith('in') ? headTail.slice(2).trim() : headTail
+	const fromAt = findTopLevelFrom(withoutIn)
+	if (fromAt === -1) {
+		if (!withoutIn) return null
+		return { target: withoutIn, sourceVar: null, source: null }
+	}
+	const target = withoutIn.slice(0, fromAt).trim()
+	const tail = withoutIn.slice(fromAt).trim()
+	// `tail` starts with the source `from` keyword — strip it before the
+	// range split (`splitFromFragment` expects `<var> in <src>`).
+	const tailWithoutFrom = tail.startsWith('from') ? tail.slice(4).trim() : tail
+	const parts = splitFromFragment(tailWithoutFrom)
+	if (!parts) return null
+	if (!target) return null
+	return { target, sourceVar: parts.rangeVar, source: parts.source }
+}
+
+/** Index of the top-level `from` word, or -1 (depth/mask aware). */
+function findTopLevelFrom(fragment: string): number {
+	const masked = maskStrings(fragment)
+	let depthParen = 0
+	let depthBracket = 0
+	let depthBrace = 0
+	let i = 0
+	while (i < fragment.length) {
+		// NUL placeholder spans (`\0i\0`) are opaque: skip them so a marker
+		// never participates in a keyword match.
+		if (fragment.charCodeAt(i) === 0) {
+			const end = fragment.indexOf('\0', i + 1)
+			i = end === -1 ? fragment.length : end + 1
+			continue
+		}
+		if (masked[i] === ' ') {
+			i++
+			continue
+		}
+		const ch = masked[i]
+		if (ch === '(') depthParen++
+		else if (ch === ')') depthParen--
+		else if (ch === '[') depthBracket++
+		else if (ch === ']') depthBracket--
+		else if (ch === '{') depthBrace++
+		else if (ch === '}') depthBrace--
+		if (depthParen !== 0 || depthBracket !== 0 || depthBrace !== 0) {
+			i++
+			continue
+		}
+		if (
+			fragment.startsWith('from', i) &&
+			(i === 0 || !isIdentChar(fragment[i - 1])) &&
+			(i + 4 >= fragment.length || !isIdentChar(fragment[i + 4]))
+		) {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+
+/** Index of the top-level `in` word, or -1 (depth/mask aware). Kept for head-parsing symmetry; used by future write-head variants. */
+// biome-ignore lint/correctness/noUnusedVariables: reserved head-parsing helper for write-head variants.
+function findTopLevelIn(fragment: string): number {
+	const masked = maskStrings(fragment)
+	let depthParen = 0
+	let depthBracket = 0
+	let depthBrace = 0
+	for (let i = 0; i < fragment.length; i++) {
+		if (masked[i] === ' ') continue
+		const ch = masked[i]
+		if (ch === '(') depthParen++
+		else if (ch === ')') depthParen--
+		else if (ch === '[') depthBracket++
+		else if (ch === ']') depthBracket--
+		else if (ch === '{') depthBrace++
+		else if (ch === '}') depthBrace--
+		if (depthParen !== 0 || depthBracket !== 0 || depthBrace !== 0) continue
+		if (
+			fragment.startsWith('in', i) &&
+			(i === 0 || !isIdentChar(fragment[i - 1])) &&
+			(i + 2 >= fragment.length || !isIdentChar(fragment[i + 2]))
+		) {
+			return i
+		}
+	}
+	return -1
+}
+
 /** Parse the interleaved template body into 1-based indexed clauses. */
 export function parseLqBody(body: string, _valuesLength: number): ParsedQuery {
 	const boundaries = findBoundaries(body)
-	if (boundaries.length === 0 || boundaries[0].kind !== 'from' || boundaries[0].index !== 0) {
-		throw new LqSyntaxError(1, 'from', body, 'a query must start with `from <var> in ${src}`')
+	const firstKind: string | undefined = boundaries[0]?.kind
+	const firstAtZero: boolean = boundaries.length > 0 && boundaries[0].index === 0
+	const isReadHead = firstKind === 'from' && firstAtZero
+	const isWriteHead =
+		firstAtZero && (firstKind === 'update' || firstKind === 'delete' || firstKind === 'insert')
+	if (boundaries.length === 0 || (!isReadHead && !isWriteHead)) {
+		throw new LqSyntaxError(
+			1,
+			'from',
+			body,
+			'a query must start with `from <var> in ${src}` (or a write with `update <var> in ${target}`, `delete <var> in ${target}`, `insert in ${target}`)'
+		)
 	}
 	const clauses: ParsedClause[] = []
 	for (let b = 0; b < boundaries.length; b++) {

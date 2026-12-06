@@ -52,3 +52,15 @@ The system SHALL have the `emit:vscode` script write a complete extension manife
 #### Scenario: Emitted manifest is complete
 - **WHEN** `emit:vscode` runs
 - **THEN** `generated/vscode-lq/package.json` contains `languages`, both grammar entries, the `lq.tagName` configuration defaulting to `"lq"`, and the plugin contribution, and `check:grammars` fails while any of them are stale.
+
+### Requirement: CUD grammar artifact parity
+
+The shared grammar definition SHALL include operation-first update/insert/delete and their permitted clause positions. Generated TextMate, Monarch, Tree-sitter, injection, and editor artifacts SHALL recognize write templates. Identical words used as properties, strings, or object keys SHALL retain their expression roles instead of splitting clauses.
+
+#### Scenario: Write keyword used as a property
+- **WHEN** a template contains `update u in ${users} where u.delete === false select { update: u.update }`
+- **THEN** the parser and highlighting distinguish operation/clause boundaries from member and object-key names.
+
+#### Scenario: Regeneration
+- **WHEN** grammar artifacts are regenerated
+- **THEN** write syntax appears consistently and the existing stale-artifact check detects missing regeneration.

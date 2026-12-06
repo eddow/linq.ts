@@ -9,10 +9,7 @@ query-comprehension syntax as lazy sugar over existing `QuerySource` methods.
 
 ### Requirement: Tag entry and laziness
 
-The system SHALL provide `lq` as a default export tag returning a lazy
-`QuerySource<Output>`; chaining builds deferred work and only terminals
-(`toArray`, `first`, `count`, … — always method syntax outside the template)
-execute it.
+The system SHALL provide `lq` as a default export tag with one common QuerySource-compatible static API for read and write templates, without discriminating by template content. Read templates SHALL return lazy ordinary query sources with existing terminal behavior. Write templates SHALL return lazy write-only query sources supporting count/toArray and await-as-count. Ordinary QuerySource implementations SHALL remain non-thenable.
 
 #### Scenario: Basic from-where-select stays lazy
 - **WHEN** running `` lq`from u in ${users} where u.age > 25 select u.name` ``
@@ -23,7 +20,7 @@ execute it.
 ### Requirement: Placeholder roles and provider inference
 
 The system SHALL require `in ${src}` sources to be exactly one `${...}` placeholder
-with `src: Entry[] | SubQuerySource<Entry> | QuerySource<Entry>`; the base chain
+with `src: Entry[] | SubQuerySource<Entry> | QuerySource<Entry>` and a readable runtime capability; write-only sources SHALL reject before consumption. The base chain
 is the given query when a (sub)query source is passed, otherwise an Array query
 over the rows. Value placeholders in predicate/projection position SHALL bind as
 parameters (never text-interpolated).
@@ -36,6 +33,10 @@ parameters (never text-interpolated).
 - **WHEN** running `` lq`from u in ${users} where u.age > ${min} select u` ``
 - **THEN** Knex emits a `?` binding for `min` and Array closes over the value;
   rows match `from(users).where(u => u.age > min)` in both cases.
+
+#### Scenario: Write source rejected as base
+- **WHEN** a write-only query source is supplied as a base source, including after its toArray completed
+- **THEN** the template rejects explicitly without triggering or reusing its mutation result.
 
 ### Requirement: From-where-orderby-select desugaring
 

@@ -118,4 +118,48 @@ describe('lq knex parity', () => {
 		expect(executedQueries[executedQueries.length - 1].bindings).to.include(min)
 		expect(executedQueries[executedQueries.length - 1].sql).to.not.include(`'${min}'`)
 	})
+
+	describe('lq CUD knex/idb integration (4.5 scoped)', () => {
+		it('knex sqlite: delete executes once and count/await share the result', async () => {
+			const knexMod = await import('knex')
+			const makeKnex = (knexMod.default ?? knexMod) as unknown as (cfg: unknown) => {
+				schema: {
+					createTable(
+						name: string,
+						fn: (t: {
+							increments(n: string): void
+							string(n: string): void
+							integer(n: string): void
+						}) => void
+					): Promise<void>
+				}
+				destroy(): Promise<void>
+			}
+			const { KnexCrudProvider } = await import('../../knex/src/index')
+			const { directCrud } = await import('@linq.ts/core/direct')
+			const db = makeKnex({
+				client: 'sqlite3',
+				connection: { filename: ':memory:' },
+				useNullAsDefault: true,
+			})
+			await db.schema.createTable('kids', (t) => {
+				t.increments('id')
+				t.string('name')
+				t.integer('age')
+			})
+			const provider = new KnexCrudProvider(db as never)
+			const dbq = directCrud(provider)
+			const t = dbq.table<{ id: number; name: string; age: number }>('kids')
+			await (t as unknown as { insert(rows: unknown[]): Promise<number> }).insert([
+				{ name: 'a', age: 1 },
+				{ name: 'b', age: 2 },
+			])
+			// NOTE: Knex function-match lowering rejects inline-placeheld
+			// lambdas (placeholder-bound closures); partial-object matches work.
+			const cmd = lq`delete u in ${t} where u.age > ${1}`
+			expect(await cmd.count()).to.equal(1)
+			expect(await cmd.count()).to.equal(1)
+			await db.destroy()
+		})
+	})
 })

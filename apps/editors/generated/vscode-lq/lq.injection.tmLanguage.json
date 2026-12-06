@@ -23,7 +23,7 @@
           "name": "entity.name.function.lq"
         },
         {
-          "match": "(?<![.A-Za-z0-9_])\\b(from|where|orderby|select|join|group|let)\\b",
+          "match": "(?<![.A-Za-z0-9_])\\b(from|where|orderby|select|join|group|let|update|delete|insert)\\b",
           "name": "keyword.clause.lq"
         },
         {

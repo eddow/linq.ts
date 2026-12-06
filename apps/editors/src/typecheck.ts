@@ -23,8 +23,12 @@ import {
 	expandReceiverBody,
 	markSourcePlaceholders,
 	matchReceiverProjection,
+	mergeInsertSourceFrom,
 	parseLqBody,
 	sourcePlaceholderIndex,
+	splitInsertHeadFragment,
+	splitTopLevelEntries,
+	splitWriteTargetFragment,
 } from '@linq.ts/lq/plugin'
 import { parse } from 'acorn'
 
@@ -34,8 +38,105 @@ export interface LqTypeDiagnostic {
 	message: string
 }
 
+/** Variable binding for one write-template scope slot. */
+export interface WriteScopeVar {
+	/** Range variable name (`update`/`delete` target or insert-source variable). */
+	name: string
+	/** Placeholder index of the expression to resolve (`target` or insertion `source`). */
+	placeholderIndex: number
+	/** Role: the writable target or the readable insertion source. */
+	role: 'target' | 'source'
+}
+
+export interface WriteTemplateScope {
+	op: 'update' | 'delete' | 'insert'
+	vars: WriteScopeVar[]
+	fragments: Fragment[]
+}
+
+/**
+ * Structural gate for write templates: bind the update/delete target
+ * variable and the insert-source variable (when present) to their
+ * placeholder indexes, and collect `where`/`select` fragments for
+ * scope/type checking. Returns null for non-write templates or shapes
+ * the scope checker does not cover (unsupported clauses stay with the
+ * syntax validator, which reports the clause-index diagnostic).
+ */
+export function analyzeWriteTemplate(body: string): WriteTemplateScope | null {
+	let marked: string
+	let count: number
+	try {
+		;({ marked, count } = markSourcePlaceholders(body))
+	} catch {
+		return null
+	}
+	let parsed: { clauses: Array<{ index: number; kind: string; text: string }> }
+	try {
+		parsed = parseLqBody(marked, count)
+	} catch {
+		return null
+	}
+	if (parsed.clauses.length === 0) return null
+	const head = parsed.clauses[0]
+	if (head.kind !== 'update' && head.kind !== 'delete' && head.kind !== 'insert') return null
+	const vars: WriteScopeVar[] = []
+	if (head.kind === 'update' || head.kind === 'delete') {
+		const parts = splitWriteTargetFragment(head.text.trim())
+		if (!parts) return null
+		const idx = sourcePlaceholderIndex(parts.source)
+		if (idx === null) return null
+		vars.push({ name: parts.rangeVar, placeholderIndex: idx, role: 'target' })
+	} else {
+		// Source-driven insert lexes `insert … from s in ${src}` as an
+		// `insert` head plus a `from` clause — merge them like the runtime
+		// (see `mergeInsertSourceFrom`) before splitting the head.
+		const merged = mergeInsertSourceFrom(
+			head.text.trim(),
+			parsed.clauses.slice(1).map((c) => ({ index: c.index, kind: c.kind, text: c.text }))
+		)
+		const parts = splitInsertHeadFragment(merged.headText)
+		if (!parts) return null
+		// Target-only insert: no bindable range variable; source-driven
+		// insert binds the source variable for `where`/`select` checking.
+		if (parts.sourceVar !== null && parts.source !== null) {
+			const idx = sourcePlaceholderIndex(parts.source)
+			if (idx === null) return null
+			vars.push({ name: parts.sourceVar, placeholderIndex: idx, role: 'source' })
+		}
+		// The merged `from` is the head continuation, not a scope fragment.
+		const fragments: Fragment[] = []
+		for (const c of parsed.clauses.slice(1 + merged.consumed)) {
+			if (c.kind !== 'where' && c.kind !== 'select') {
+				if (c.kind !== head.kind) return null
+				continue
+			}
+			fragments.push({ index: c.index, kind: c.kind, text: c.text })
+		}
+		return { op: head.kind, vars, fragments }
+	}
+	const fragments: Fragment[] = []
+	for (const c of parsed.clauses) {
+		if (c.kind !== 'where' && c.kind !== 'select') {
+			if (c.kind !== head.kind) return null
+			continue
+		}
+		fragments.push({ index: c.index, kind: c.kind, text: c.text })
+	}
+	return { op: head.kind, vars, fragments }
+}
+
 /** Element-type view: member name -> TS type string (`number`, `string`, ...). */
 export type ElementProps = ReadonlyMap<string, string>
+
+/**
+ * Check a write template against per-placeholder element types: bind the
+ * target variable (update/delete) or insertion-source variable
+ * (source-driven insert) and reuse the same unknown-member / type-mismatch
+ * diagnostics as read templates. Target-only inserts carry no range
+ * variable and always yield no diagnostics here — syntax validation owns
+ * them. Returns null when a variable's type is unresolvable (skip, so
+ * diagnostics degrade to the syntax-only path).
+ */
 
 /** Resolve the `${i}` placeholder to its element's members, or null to skip. */
 export type ElementResolver = (placeholderIndex: number) => ElementProps | null
@@ -212,6 +313,70 @@ function checkFragment(
 	}
 	walk(ast, null)
 	return errors
+}
+
+/** Check a write template against per-placeholder element types. */
+export function checkWriteTemplate(
+	body: string,
+	resolve: ElementResolver
+): Array<{ clauseIndex: number; kind: string; message: string }> | null {
+	const scope = analyzeWriteTemplate(body)
+	if (!scope) return null
+	// Bind each scope variable to its element type; an unresolvable slot
+	// degrades to the syntax-only path (shared with read templates).
+	const bound = new Map<string, ElementProps>()
+	for (const v of scope.vars) {
+		const props = resolve(v.placeholderIndex)
+		if (!props) return null
+		bound.set(v.name, props)
+	}
+	if (bound.size === 0) return []
+	const out: Array<{ clauseIndex: number; kind: string; message: string }> = []
+	for (const f of scope.fragments) {
+		// A write fragment has exactly one scope variable in scope; check
+		// the fragment against that variable's members. Fragments over a
+		// target validate the patch/insert field reads; source fragments
+		// validate source member reads.
+		const sole = scope.vars.length === 1 ? scope.vars[0] : null
+		if (!sole) continue
+		const props = bound.get(sole.name)
+		if (!props) continue
+		for (const message of checkFragment(f.text, sole.name, props, f.index, f.kind)) {
+			out.push({ clauseIndex: f.index, kind: f.kind, message })
+		}
+		// Selected property check: when the target/source TYPE IS KNOWN,
+		// unknown output keys in the terminal object selection diagnose
+		// (shared clause-index message shape). Dynamic shapes stay silent —
+		// runtime source validation is authoritative for those.
+		if (f.kind === 'select' && f.text.trim().startsWith('{')) {
+			for (const key of selectOutputKeys(f.text)) {
+				if (!props.has(key)) {
+					out.push({
+						clauseIndex: f.index,
+						kind: f.kind,
+						message:
+							`lq: clause ${f.index} (${f.kind}) unknown selected property '${key}' ` +
+							`(known: ${[...props.keys()].join(', ') || '(none)'}) — check the target type: ` +
+							`\`${f.text.trim()}\``,
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+/** Output keys contributed by a top-level object selection (best effort). */
+function selectOutputKeys(fragment: string): string[] {
+	const t = fragment.trim()
+	if (!t.startsWith('{') || !t.endsWith('}')) return []
+	const out: string[] = []
+	for (const entry of splitTopLevelEntries(t.slice(1, -1))) {
+		const colon = entry.indexOf(':')
+		const rawKey = (colon === -1 ? entry : entry.slice(0, colon)).trim()
+		if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawKey)) out.push(rawKey)
+	}
+	return out
 }
 
 export function checkSingleFromTemplate(

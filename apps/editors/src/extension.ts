@@ -207,8 +207,11 @@ export function tokenizeExpressionBody(
 		const s = m.index ?? 0
 		if (claim(s, s + m[0].length)) out.push({ start: s, end: s + m[1].length, type: 'keyword' })
 	}
-	// range-variable declarations: `from <v>`, `join <v>`, `into <v>`
-	const declRe = /\b(?:from|join|into)\s+([A-Za-z_][A-Za-z0-9_]*)/g
+	// range-variable declarations: `from <v>`, `join <v>`, `into <v>` —
+	// plus write heads: `update <v> in`, `delete <v> in`, and the
+	// source-driven insert continuation `from <v> in` (already covered
+	// by the `from` arm, kept here for the head-position `update`/`delete`).
+	const declRe = /\b(?:from|join|into|update|delete)\s+([A-Za-z_][A-Za-z0-9_]*)/g
 	for (const m of masked.matchAll(declRe)) {
 		const full = m[0]
 		const name = m[1]

@@ -17,6 +17,18 @@ in one VSIX. Distributed via editor channels only.
   vsce's entrypoint check; keep the semantic-tokens legend at
   `tokenTypes: ['keyword', 'variable']` so `computeSemanticTokens` indices
   stay aligned).
+- `src/typecheck.ts` — placeholder-aware scope checking: single-`from`
+  reads plus write templates (`update`/`delete` target variable,
+  source-driven `insert` insertion-source variable). Shared
+  unknown-member / type-mismatch diagnostics reuse the runtime
+  error-string shape; unresolvable (dynamic-source) placeholders degrade
+  to the syntax-only path so runtime stays authoritative. Selected
+  patch/insert property checks reuse the same member checking when the
+  target/source type is known (unknown fields on *known* types diagnose;
+  dynamic shapes stay silent). Hover/completion are the named follow-up
+  (`lq-editor-completion`): the service ships scope + verbatim
+  diagnostics; semantic tokens already declare write-head variables
+  (`update`/`delete`/`from` range vars + `into` aliases).
 - `scripts/emit-vscode.ts` — single writer for `generated/vscode-lq/`:
   `package.json` manifest, `lq.tmLanguage.json`, `lq.injection.tmLanguage.json`
   (`injectTo: source.ts/tsx/js`, default tag), `language-configuration.json`,

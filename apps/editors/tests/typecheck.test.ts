@@ -1,5 +1,11 @@
 import { expect } from 'chai'
-import { analyzeSingleFrom, checkSingleFromTemplate, type ElementProps } from '../src/typecheck'
+import {
+	analyzeSingleFrom,
+	analyzeWriteTemplate,
+	checkSingleFromTemplate,
+	checkWriteTemplate,
+	type ElementProps,
+} from '../src/typecheck'
 
 const BT = String.fromCharCode(96)
 const users = new Map<string, string>([
@@ -60,6 +66,87 @@ describe('lq-editor typecheck (single-from)', () => {
 			checkSingleFromTemplate("from u in ${users} where u.nam != 'x' select u", () => null)
 		).to.deep.equal([])
 		void BT
+	})
+	it('binds write target and insertion-source variables with shared diagnostics', () => {
+		const users = new Map<string, string>([
+			['name', 'string'],
+			['age', 'number'],
+			['id', 'number'],
+		])
+		const legacy = new Map<string, string>([
+			['name', 'string'],
+			['active', 'boolean'],
+			['id', 'number'],
+		])
+		const resolveBoth = (i: number): ElementProps | null =>
+			i === 0 ? users : i === 1 ? legacy : null
+		// update: unknown member on the bound target reports the shared shape
+		const bad = checkWriteTemplate(
+			'update u in ${t} where u.nam != 1 select { age: 1 }',
+			resolveBoth
+		)
+		expect(bad).to.have.length(1)
+		expect(bad?.[0].message).to.match(/lq: clause 2 \(where\) unknown range variable 'u\.nam'/)
+		// comparison mismatch names both types, placeholders stay opaque
+		const mismatch = checkWriteTemplate(
+			"update u in ${t} where u.age != 'Finance' select { age: 1 }",
+			resolveBoth
+		)
+		expect(mismatch).to.have.length(1)
+		expect(mismatch?.[0].message).to.match(/type mismatch: number vs string/)
+		expect(
+			checkWriteTemplate('update u in ${t} where u.age != ${x} select { age: 1 }', resolveBoth)
+		).to.deep.equal([])
+		// source-driven insert binds the insertion-source variable
+		const srcBad = checkWriteTemplate(
+			'insert in ${t} from s in ${src} where s.nam select { id: s.id }',
+			resolveBoth
+		)
+		expect(srcBad).to.have.length(1)
+		expect(srcBad?.[0].message).to.match(/unknown range variable 's\.nam'/)
+		expect(
+			checkWriteTemplate(
+				'insert in ${t} from s in ${src} where s.active select { id: s.id }',
+				resolveBoth
+			)
+		).to.deep.equal([])
+		// target-only insert carries no variable: no diagnostics here
+		expect(checkWriteTemplate('insert in ${t} select { id: 1 }', () => users)).to.deep.equal([])
+		// dynamic source: unresolvable placeholder degrades to syntax-only (null)
+		expect(
+			checkWriteTemplate('update u in ${t} where u.nam != 1 select { age: 1 }', () => null)
+		).to.equal(null)
+		// non-write templates are not write scope (null)
+		expect(checkWriteTemplate('from u in ${users} select u', resolveBoth)).to.equal(null)
+		// delete without select still binds the target for where fragments
+		const delBad = checkWriteTemplate('delete u in ${t} where u.nam != 1', resolveBoth)
+		expect(delBad).to.have.length(1)
+		expect(delBad?.[0].message).to.match(/unknown range variable 'u\.nam'/)
+	})
+	it('selected patch fields diagnose against the known target type', () => {
+		const users = new Map<string, string>([
+			['name', 'string'],
+			['age', 'number'],
+		])
+		const resolveUsers = (i: number): ElementProps | null => (i === 0 ? users : null)
+		// unknown output key on a KNOWN type diagnoses…
+		const bad = checkWriteTemplate('update u in ${t} select { nam: 1 }', resolveUsers)
+		expect(bad).to.have.length(1)
+		expect(bad?.[0].message).to.match(/unknown selected property 'nam'/)
+		expect(bad?.[0].message).to.match(/clause 2 \(select\)/)
+		// …while known keys stay silent, and dynamic sources stay silent
+		expect(checkWriteTemplate('update u in ${t} select { age: 1 }', resolveUsers)).to.deep.equal([])
+		expect(checkWriteTemplate('update u in ${t} select { nam: 1 }', () => null)).to.equal(null)
+	})
+	it('write scope binds target and insertion-source placeholders', () => {
+		const update = analyzeWriteTemplate('update u in ${t} where u.id === 1 select { age: 1 }')
+		expect(update?.op).to.equal('update')
+		expect(update?.vars).to.deep.equal([{ name: 'u', placeholderIndex: 0, role: 'target' }])
+		const src = analyzeWriteTemplate('insert in ${t} from s in ${src} select { id: s.id }')
+		expect(src?.op).to.equal('insert')
+		expect(src?.vars).to.deep.equal([{ name: 's', placeholderIndex: 1, role: 'source' }])
+		expect(analyzeWriteTemplate('insert in ${t} select { id: 1 }')?.vars).to.deep.equal([])
+		expect(analyzeWriteTemplate('from u in ${users} select u')).to.equal(null)
 	})
 	it('expands receiver shorthand so unknown members report like the object form', () => {
 		const diags = checkSingleFromTemplate('from u in ${users} select u.{ nam }', resolveUsers)

@@ -158,7 +158,14 @@ export const searchIndex: SearchEntry[] = [
 		label: 'Build plugin',
 		group: 'LQ DSL',
 		keywords:
-			'plugin build validate compile validate-only findLqTemplates validateSource compileBody vite diagnostics runtime tag',
+			'plugin build validate compile validate-only constructLqWrite write target source guards diagnostics runtime tag',
+	},
+	{
+		href: '/lq/writes',
+		label: 'LQ writes',
+		group: 'LQ DSL',
+		keywords:
+			'lq writes update delete insert write-only writeOptions allowFullTable expected result-mode await assimilation count toArray thenable retry new command source-driven transaction scoped binding',
 	},
 	{
 		href: '/editors/vscode',

@@ -149,7 +149,18 @@ export function guardedKeywordAlternation(words: readonly string[]): string {
 
 export const GRAMMAR_DEF: GrammarDef = {
 	version: LQ_VERSION,
-	clauses: ['from', 'where', 'orderby', 'select', 'join', 'group', 'let'],
+	clauses: [
+		'from',
+		'where',
+		'orderby',
+		'select',
+		'join',
+		'group',
+		'let',
+		'update',
+		'delete',
+		'insert',
+	],
 	contextual: ['in', 'on', 'equals', 'by', 'into', 'ascending', 'descending'],
 	directions: ['ascending', 'descending'],
 	placeholder: '${...}',

@@ -400,6 +400,118 @@ const rows = await lq\`
 	select u.name
 \`.toArray()`,
 	},
+	'lq-writes-syntax': {
+		lang: 'ts',
+		code: `import lq, { writeOptions } from '@linq.ts/lq'
+import { directCrud } from '@linq.ts/core/direct'
+import { MemCrudProvider } from '@linq.ts/core'
+
+const dbq = directCrud(MemCrudProvider.instance)
+const users = dbq.from(userRows)
+
+// update ... where ... select { patch }: one execution, affected count
+const renamed = await lq\`
+	update u in \${users}
+	where u.id === \${id}
+	select { name: 'Ada' }
+\`.count()
+
+// delete ... where ...: no select; pre-images via toArray()
+const removed = await lq\`
+	delete u in \${users}
+	where u.archived
+\`.toArray()
+
+// insert in ... select { record }: constant object, evaluated once
+await lq\`
+	insert in \${users}
+	select { id: \${id}, name: 'Ada' }
+\`.count()
+
+// source-driven insert: read + project the source once, then insert
+await lq\`
+	insert in \${users}
+	from s in \${legacyUsers}
+	where s.active
+	select { id: s.id, name: s.name }
+\`.count()`,
+	},
+	'lq-writes-results': {
+		lang: 'ts',
+		code: `// count()/await share one count-mode execution; toArray() selects rows mode
+const cmd = lq\`
+	update u in \${users}
+	where u.dept === 'HR'
+	select { age: u.age + 1 }
+\`
+const n = await cmd.count() // or: await cmd — await is count
+const same = await cmd.count() // retained result, no second execution
+
+// rows mode caches snapshots; count then serves the cached length
+const rows = await lq\`
+	delete u in \${users}
+	where u.id === \${id}
+\`.toArray()
+
+// count-then-toArray rejects (no snapshots captured); use a new command
+// ordinary queries stay non-thenable: await returns the query, runs nothing
+const q = lq\`
+	from u in \${users}
+	select u
+\`
+await q // the query object itself — no execution`,
+	},
+	'lq-writes-options': {
+		lang: 'ts',
+		code: `// writeOptions configures the pending command in place (no execution)
+import { writeOptions } from '@linq.ts/lq'
+
+// whole-table writes need explicit opt-in — a missing where never implies it
+const all = writeOptions(
+	lq\`
+		delete u in \${users}
+	\`,
+	{ allowFullTable: true }
+)
+await all.count()
+
+// expected cardinality + explicit retry on retained failures
+const one = writeOptions(
+	lq\`
+		update u in \${users}
+		where u.id === \${id}
+		select { age: 34 }
+	\`,
+	{ expected: 'one' }
+)
+try {
+	await one.count()
+} catch {
+	const retry = lq\`
+		update u in \${users}
+		where u.id === \${id}
+		select { age: 34 }
+	\`
+	await retry.count() // new instance = new intentional execution
+}
+
+// write-only sources never feed another query — materialize first
+const pending = lq\`
+	update u in \${users}
+	where u.id === \${id}
+	select { age: 34 }
+\`
+await pending.count().catch(() => 'write-only source rejects as a read input')
+// reuse explicit rows instead:
+const snapshots = await lq\`
+	delete u in \${users}
+	where u.id === \${id}
+\`.toArray()
+await lq\`
+	from u in \${snapshots}
+	select u
+\`.toArray()`,
+	},
 	'lq-plugin': {
 		lang: 'ts',
 		code: `import { lqPlugin } from '@linq.ts/lq/plugin'

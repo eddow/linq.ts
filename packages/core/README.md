@@ -24,6 +24,7 @@ const first = from(users).first((u) => u.name === 'Alice')
 | `src/mem-linq.ts` | In-memory roots: `from()` / `range()` / `repeat()` / `empty()`, `DirectQuerySource`, `MemQuerySource`. Deferred: ops append to a pipeline, terminals pull. One-shot generators stream once (C# parity, no memoization). |
 | `src/mem.ts` | Writable memory roots: `MemCrudSource` (live `Entry[] \| Set<Entry>`), `MemCrudProvider`, staged `MemTransaction` (commit swaps copies in place). |
 | `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `upsert` / `mergeFrom`, `Match` / `Patch`, `CUD` / `Transaction` / `TransactionalCUD`, `ACud` base + `assertWriteAllowed`. |
+| `src/write-only.ts` | Deferred write commands: `WriteOnlyQuerySource` (single execution, count/rows result modes, `await`-as-count, snapshot detachment via `cloneSnapshot`), read-source guards (`isWriteOnlySource` / `assertReadableSource` / `WRITE_ONLY_SOURCE` marker). |
 | `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/upsert/mergeFrom` + `*Get`), `DirectProvider` view type. |
 | `src/utils.ts` | `mapObject`, `cached1` (identity memo), `overProto` (proxy mixin keeping `this` bound). |
 | `src/parse.ts` + `src/nodes.ts` + `src/lx-types.ts` | Lambda → IR: `where(u => …)` / `select` / `join` / `groupBy` compile via `acorn` to `DbValue` (`DbVariable` columns, `DbAtom` literals, `DbOperator` ops). Full operator catalog in `src/operations.ts`. |
@@ -67,9 +68,53 @@ await provider.execute(target, {
 await provider.executeReturning(target, cmd) // same, returns affected snapshots
 ```
 
+`WriteOnlyQuerySource` (from `@linq.ts/core`) is a lazy single-execution command
+source implementing `QuerySource`: predicate-less `count()` selects count mode,
+`toArray()` selects rows mode, and `await` counts. The first terminal starts the
+one underlying execution; concurrent consumers share it, and the outcome
+(success, affected snapshots, or failure) is retained for later consumers on the
+same instance. Rows-mode snapshots are detached per consumer — mutating returned
+rows never corrupts the cache. Count mode captures no snapshots, so `toArray()`
+after `count()` rejects; construct a new instance for another intentional run.
+All other `QuerySource` members (`first`, `where`, iteration, aggregates, …)
+reject without executing. Write-only sources are rejected at every read/source
+ingestion boundary — materialize `await cmd.toArray()` explicitly to reuse rows.
+
 `update`/`delete` with an empty object `match` (`{}`) select the whole table and throw
 unless you pass `allowFullTable: true`. `expected: 'one'` rejects 0 or 2+ matches.
 Snapshots are cloned (`structuredClone`) so stored / staged / returned rows never alias.
+
+## Write-only sources: read-source guard checklist
+
+`WriteOnlyQuerySource` instances execute once via `count()`/`toArray()`/`await`
+and must never flow into another query as input data. Every source-consuming
+boundary guards with `assertReadableSource(value, op)` from `@linq.ts/core`
+(or `./write-only` inside core) — marker-probed via `isWriteOnlySource`, never
+`instanceof`, so provider wrappers forward the marker and bundles cooperate.
+
+Guard placement rules:
+
+* **Static inputs at composition time**, before structural `QuerySource`
+  detection, iterable probes, or empty-source short circuits: `from()`,
+  `join`/`groupJoin` inners, set-op `other` sides (`concat`/`union`/`intersect`/
+  `except` + `*By`), `zip`, `sequenceEqual`/`contains` comparisons, and CUD
+  `mergeFrom` sources.
+* **Callback-produced sources when yielded**, before consumption:
+  `selectMany` selector results (checked lazily at pull, when the callback runs).
+* **Deferred closures** (`fromRowsClient` on Knex, `{ rows: () => … }` /
+  `{ inner: () => … }` ops on IndexedDB) guard at composition so the closure is
+  never built; the shared choke points (`Knex toRows`, idb `materializeOther`/
+  `materializeOtherSync`) also guard at pull time.
+* **Completed write sources stay ineligible** — the marker persists after
+  execution; cached rows never feed another query. Callers reuse explicit
+  materialized arrays (`await cmd.toArray()`) instead.
+* **Ordering**: guards run before any SQL compilation, store read, or
+  `toArray()` on the candidate — a write source is never executed by rejection.
+
+Future providers (including the planned Google Sheets adapter) MUST import the
+same guard before fetching/reading another source, keep normal capability
+failures unchanged, and cover each ingestion path above with a focused
+non-execution regression (assert the write-specific error + zero executions).
 
 ## Direct named transactions
 
@@ -91,8 +136,49 @@ await db.transaction({ users, audit }, async ({ users, audit }) => {
 
 Knex: `const dbq = directCrud(new KnexCrudProvider(db)); const users = dbq.table<User>('users')`
 — same `transaction({ users, audit }, …)` shape, reads and writes on one connection.
+IndexedDB: `const dbq = directCrud(provider); const users = dbq.store<User>('users')`.
 `transaction()` exists only when the provider supports declared-target scoped
 transactions (`ScopedTransactionalCUD`: memory, Knex); IndexedDB exposes no transaction method.
+
+## Direct write-target dispatch (LQ CUD)
+
+```ts
+import { directCrud, getWriteBinding, requireWriteBinding } from '@linq.ts/core/direct'
+import { writeOptions } from '@linq.ts/core'
+
+const binding = getWriteBinding(users)! // undefined for raw/read-only roots
+await binding.execute({ kind: 'update', match: { id: 1 }, patch: { gifts: 2 } })
+await binding.executeReturning({ kind: 'insert', rows: [{ id: 3, gifts: 0 }] })
+binding.supportsReturning() // preflight: false where returning is unavailable
+```
+
+Target capability requirements (task 3.3):
+
+* **Writability**: targets must be direct-engine roots — `from()` object
+  collections (memory), `table(name)` (Knex), `store(name)` (IndexedDB) —
+  created through `directCrud(provider)`. Raw provider roots, plain arrays,
+  derived queries, and read-only roots carry no binding and
+  `requireWriteBinding` rejects them before any mutation.
+* **Ownership**: the binding's `owner` matches the bound root's owner.
+  Foreign roots (another executor) reject; transaction-scoped roots validate
+  against the composed view and dispatch through the live transaction, so
+  scoped reads/writes roll back together.
+* **Returning preflight**: `binding.supportsReturning()` mirrors the
+  executor's `supportsWriteReturning()` (memory/IndexedDB true; Knex per
+  normalized dialect via `client.dialect ?? client.config.client`). LQ `toArray`
+  preflights it before evaluating sources so unsupported modes fail without mutation.
+* **Options**: `writeOptions(cmd, { expected, allowFullTable, extra })`
+  configures pending write-only commands synchronously (unknown fields reject;
+  late configuration after execution starts rejects). `extra` carries
+  provider/version fields for the `add-versioned-cud` change; executors merge
+  pending options into dispatched `insert/update/delete` commands. Predicate-free
+  `update/delete` still build the empty object match so existing
+  full-table guards run — a predicate never implies `allowFullTable`.
+* **Future engines**: EFL (`add-efl-engine`, not yet implemented) may publish a
+  compatible binding only when it defines the command/result lifecycle; until
+  then its sets reject unsupported direct CUD syntax without bypassing tracking
+  or `saveChanges`. Third-party bindings that lack the full shape fail
+  explicitly via `requireWriteBinding`.
 
 ## Diagnostics
 

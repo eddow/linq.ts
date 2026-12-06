@@ -1,0 +1,66 @@
+<script lang="ts">
+import Code from '#lib/Code.svelte'
+import DocsNav from '#lib/DocsNav.svelte'
+import { codeHtml } from '#lib/snippets.gen.js'
+</script>
+
+<div class="breadcrumbs text-sm">
+	<ul>
+		<li><a href="/">Home</a></li>
+		<li><a href="/lq/syntax">LQ DSL</a></li>
+		<li>Writes</li>
+	</ul>
+</div>
+
+<h1 class="text-4xl font-bold mt-2">LQ writes</h1>
+<p class="py-4 opacity-80">
+	Operation-first CUD through the same lazy tag: <code>update u in ${'{'}target{'}'} where … select {'{'} patch {'}'}</code>,
+	<code>delete u in ${'{'}target{'}'} where …</code>, and <code>insert in ${'{'}target{'}'} select {'{'} record {'}'}</code>
+	(or source-driven <code>insert in ${'{'}target{'}'} from s in ${'{'}source{'}'} where … select {'{'} record {'}'}</code>).
+	Targets are direct-engine writable roots (<code>directCrud(provider).from(…)/table(…)/store(…)</code>);
+	transaction-bound roots dispatch through the live transaction. Every write builds a deferred
+	<code>WriteOnlyQuerySource</code>: <code>count()</code>/<code>await</code> share one count-mode execution,
+	<code>toArray()</code> selects rows mode (full snapshots where the provider supports returning),
+	and the outcome (or failure) is retained for later consumers on the same instance.
+	All other query methods reject without executing, and write-only sources never feed another query.
+</p>
+
+<h2 class="text-2xl font-bold mt-6">Syntax and dispatch</h2>
+<Code snippet={codeHtml['lq-writes-syntax']} />
+
+<h2 class="text-2xl font-bold mt-6">Results and result modes</h2>
+<p class="py-4 opacity-80">
+	<code>count()</code> reports affected records; <code>toArray()</code> reports full post-images
+	(insert/update) or pre-images (delete) where returning is available. <code>await cmd</code> is count.
+	Ordinary read queries stay non-thenable — awaiting one returns the query object and runs nothing.
+</p>
+<Code snippet={codeHtml['lq-writes-results']} />
+
+<h2 class="text-2xl font-bold mt-6">Options and source exclusion</h2>
+<p class="py-4 opacity-80">
+	<code>writeOptions(cmd, {'{'} expected, allowFullTable, extra {'}'})</code> configures the pending command
+	synchronously — predicate-free <code>update</code>/<code>delete</code> still require explicit
+	<code>allowFullTable</code>, and a predicate never implies it. Configuring after execution starts
+	rejects — configure the pending source before the first <code>count()</code>/<code>toArray()</code>/<code>await</code>.
+	Failures are retained; construct a new command for another intentional run
+	(each instance executes at most once — a failed instance never retries).
+</p>
+<Code snippet={codeHtml['lq-writes-options']} />
+
+<h2 class="text-2xl font-bold mt-6">Result-mode errors and retry</h2>
+<p class="py-4 opacity-80">
+	The first terminal selects the mode: <code>count()</code> (or <code>await</code>, which assimilates
+	as count) captures no row snapshots — a later <code>toArray()</code> on the same instance rejects
+	with a result-mode error instead of re-executing or fetching rows.
+	<code>toArray()</code> first caches snapshots, so a later <code>count()</code> serves the cached
+	length. Thenables assimilate: <code>Promise.resolve(cmd)</code>, <code>async</code> returns, and
+	<code>Promise.all</code> all share the single count-mode execution.
+</p>
+<DocsNav
+	next={{ href: '/lq/plugin', label: 'Build plugin' }}
+	related={[
+		{ href: '/lq/syntax', label: 'LQ syntax' },
+		{ href: '/lq/join-group', label: 'Joins & grouping' },
+		{ href: '/editors/ts-plugin', label: 'TS Server plugin' },
+	]}
+/>

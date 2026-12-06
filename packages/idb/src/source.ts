@@ -1,4 +1,5 @@
 import {
+	assertReadableSource,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
@@ -475,21 +476,25 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		return (await this.executePipeline()).some((r) => stableKey(r) === k)
 	}
 	async sequenceEqual(other: QuerySource<Entry> | IterableRoot<Entry>): Promise<boolean> {
+		assertReadableSource(other, 'sequenceEqual')
 		const a = await this.executePipeline()
 		const b = await materializeOther(other)
 		if (a.length !== b.length) return false
 		return a.every((v, i) => stableKey(v) === stableKey(b[i]))
 	}
 	concat(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'concat')
 		return this.cloneWith({ kind: 'concat', rows: () => materializeOther(other) })
 	}
 	union(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'union')
 		return this.cloneWith({ kind: 'set', op: 'union', rows: () => materializeOther(other) })
 	}
 	unionBy<Key>(
 		other: QuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): QuerySource<Entry> {
+		assertReadableSource(other, 'unionBy')
 		return this.cloneWith({
 			kind: 'setBy',
 			op: 'union',
@@ -498,12 +503,14 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		})
 	}
 	intersect(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'intersect')
 		return this.cloneWith({ kind: 'set', op: 'intersect', rows: () => materializeOther(other) })
 	}
 	intersectBy<Key>(
 		other: QuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): QuerySource<Entry> {
+		assertReadableSource(other, 'intersectBy')
 		return this.cloneWith({
 			kind: 'setBy',
 			op: 'intersect',
@@ -512,12 +519,14 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		})
 	}
 	except(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'except')
 		return this.cloneWith({ kind: 'set', op: 'except', rows: () => materializeOther(other) })
 	}
 	exceptBy<Key>(
 		other: QuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): QuerySource<Entry> {
+		assertReadableSource(other, 'exceptBy')
 		return this.cloneWith({
 			kind: 'setBy',
 			op: 'except',
@@ -541,6 +550,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
 	): QuerySource<Result> {
+		assertReadableSource(inner, 'groupJoin')
 		return this.cloneAs<Result>([
 			...this.ops,
 			{
@@ -631,6 +641,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		result: (outer: Entry, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
 	): QuerySource<Result> {
+		assertReadableSource(inner, 'join')
 		if (typeof inner === 'string')
 			throw new Error(
 				'IndexedDB join by store name is not supported: pass a QuerySource, an Iterable, or the rows from another store query first'

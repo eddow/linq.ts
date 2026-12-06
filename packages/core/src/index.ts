@@ -16,7 +16,9 @@ export type {
 	TransactionalCUD,
 	WriteCommand,
 	WriteTarget,
+	WriteTargetBinding,
 } from './cud'
+export { getWriteBinding, requireWriteBinding, WRITE_TARGET_BINDING } from './cud'
 export * from './mem'
 export { DirectQuerySource, empty, MemQuerySource, range, repeat } from './mem-linq'
 export {
@@ -54,3 +56,18 @@ export {
 	throwOutOfRange,
 	validateIndexArg,
 } from './query'
+export type {
+	PendingWriteOptions,
+	WriteCommandOptions,
+	WriteExecutor,
+	WriteResultMode,
+} from './write-only'
+export {
+	assertReadableSource,
+	cloneSnapshot,
+	isWriteOnlySource,
+	normalizeWriteOptions,
+	WRITE_ONLY_SOURCE,
+	WriteOnlyQuerySource,
+	writeOptions,
+} from './write-only'

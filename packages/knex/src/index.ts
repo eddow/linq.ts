@@ -1,5 +1,6 @@
 import {
 	ACud,
+	assertReadableSource,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
@@ -154,6 +155,26 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 	/** @internal Execution knex connection (base or transaction). */
 	get __knex(): Knex {
 		return this.knex
+	}
+	/** Whether this connection's dialect serves full returning snapshots. */
+	supportsWriteReturning(): boolean {
+		const raw =
+			(this.knex as unknown as { client?: { dialect?: string; config?: { client?: string } } })
+				.client?.dialect ??
+			(this.knex as unknown as { client?: { config?: { client?: string } } }).client?.config
+				?.client ??
+			''
+		const dialect = String(raw).toLowerCase()
+		return (
+			dialect === 'pg' ||
+			dialect === 'postgres' ||
+			dialect === 'postgresql' ||
+			dialect === 'redshift' ||
+			dialect === 'cockroachdb' ||
+			dialect === 'pglite' ||
+			dialect === 'sqlite3' ||
+			dialect === 'better-sqlite3'
+		)
 	}
 	/** @internal Current query state for provider compilation. */
 	get __state(): KnexQueryState<Entry> {
@@ -354,6 +375,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		return full.some((r) => stableKey(r) === stableKey(value))
 	}
 	async sequenceEqual(other: QuerySource<Entry> | IterableRoot<Entry>): Promise<boolean> {
+		assertReadableSource(other, 'sequenceEqual')
 		// Two-probe strategy: COUNT first —
 		// a length mismatch returns false without fetching rows; otherwise
 		// pairwise-compare a single fetch.
@@ -371,6 +393,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		return a.every((v, i) => stableKey(v) === stableKey(b[i]))
 	}
 	private toRows(other: QuerySource<Entry> | IterableRoot<Entry>): Promise<Entry[]> {
+		assertReadableSource(other, 'set operation other')
 		if (isKnexSource(other)) return (other as QuerySource<Entry>).toArray() as Promise<Entry[]>
 		if (isSyncSource(other))
 			return Promise.resolve((other as unknown as { toArray(): Entry[] }).toArray())
@@ -380,6 +403,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		other: QuerySource<Entry> | IterableRoot<Entry>,
 		kind: 'union' | 'unionAll' | 'intersect' | 'except'
 	): QuerySource<Entry> {
+		assertReadableSource(other, 'set operation other')
 		const inner = other as unknown as KnexQuerySource<Entry>
 		if (!(inner instanceof KnexQuerySource))
 			throw new Error(
@@ -402,6 +426,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		)
 	}
 	concat(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'concat')
 		if (isKnexSource(other)) return this.setOp(other, 'unionAll')
 		if (isSyncSource(other))
 			return this.fromRowsClient(async () => [
@@ -414,6 +439,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		])
 	}
 	union(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'union')
 		if (isKnexSource(other)) return this.setOp(other, 'union')
 		return this.fromRowsClient(async () =>
 			this.applyClientSet(await this.materializeInputRows(), await this.toRows(other), 'union')
@@ -423,6 +449,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		other: QuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): QuerySource<Entry> {
+		assertReadableSource(other, 'unionBy')
 		if (!isKnexSource(other))
 			return this.fromRowsClient(async () =>
 				this.applyClientSetBy(
@@ -476,6 +503,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		)
 	}
 	intersect(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'intersect')
 		if (isKnexSource(other)) return this.setOp(other, 'intersect')
 		return this.fromRowsClient(async () =>
 			this.applyClientSet(await this.materializeInputRows(), await this.toRows(other), 'intersect')
@@ -485,6 +513,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		other: QuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): QuerySource<Entry> {
+		assertReadableSource(other, 'intersectBy')
 		if (!isKnexSource(other))
 			return this.fromRowsClient(async () =>
 				this.applyClientSetBy(
@@ -530,6 +559,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		)
 	}
 	except(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'except')
 		if (isKnexSource(other)) return this.setOp(other, 'except')
 		return this.fromRowsClient(async () =>
 			this.applyClientSet(await this.materializeInputRows(), await this.toRows(other), 'except')
@@ -539,6 +569,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		other: QuerySource<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): QuerySource<Entry> {
+		assertReadableSource(other, 'exceptBy')
 		if (!isKnexSource(other))
 			return this.fromRowsClient(async () =>
 				this.applyClientSetBy(
@@ -715,6 +746,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
 	): QuerySource<Result> {
+		assertReadableSource(inner, 'groupJoin')
 		// Knex joins another table or a composed subquery: table names and
 		// KnexQuerySource inners (plain or composed) work; in-memory rows need data.
 		let innerTable: string = ''
@@ -865,6 +897,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		result: (outer: Entry, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
 	): QuerySource<Result> {
+		assertReadableSource(inner, 'join')
 		let innerTable: string = ''
 		let innerSubquery: Knex.QueryBuilder | null = null
 		if (typeof inner === 'string') innerTable = inner
@@ -1277,6 +1310,7 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 		other: QuerySource<T> | IterableRoot<T>,
 		keySelector: (entry: T) => Key
 	): QuerySource<T> {
+		assertReadableSource(other, 'unionBy')
 		return KnexClientRowsQuerySource.fromSyncFull<T>(this.rows(), this.owner, (s) =>
 			s.unionBy(other as unknown as SyncQuerySource<T>, keySelector)
 		)
@@ -1285,6 +1319,7 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 		other: QuerySource<T> | IterableRoot<T>,
 		keySelector: (entry: T) => Key
 	): QuerySource<T> {
+		assertReadableSource(other, 'intersectBy')
 		return KnexClientRowsQuerySource.fromSyncFull<T>(this.rows(), this.owner, (s) =>
 			s.intersectBy(other as unknown as SyncQuerySource<T>, keySelector)
 		)
@@ -1293,6 +1328,7 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 		other: QuerySource<T> | IterableRoot<T>,
 		keySelector: (entry: T) => Key
 	): QuerySource<T> {
+		assertReadableSource(other, 'exceptBy')
 		return KnexClientRowsQuerySource.fromSyncFull<T>(this.rows(), this.owner, (s) =>
 			s.exceptBy(other as unknown as SyncQuerySource<T>, keySelector)
 		)
@@ -1306,6 +1342,7 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 		innerKey: (inner: Inner) => Key,
 		result: (outer: T, group: SyncQuerySource<Inner>) => Result
 	): QuerySource<Result> {
+		assertReadableSource(inner, 'groupJoin')
 		return KnexClientRowsQuerySource.fromSyncFull<T>(this.rows(), this.owner, (s) =>
 			s.groupJoin(inner as unknown as SyncQuerySource<Inner>, outerKey, innerKey, result)
 		) as unknown as QuerySource<Result>
@@ -1323,6 +1360,7 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 		return KnexClientRowsQuerySource.fromSync(this, (s) => s.thenByDescending(selector))
 	}
 	async sequenceEqual(o: QuerySource<T> | IterableRoot<T>): Promise<boolean> {
+		assertReadableSource(o, 'sequenceEqual')
 		const a = await this.rows()
 		let b: T[]
 		if (isKnexSource(o)) b = await (o as QuerySource<T>).toArray()
@@ -1581,6 +1619,26 @@ export class KnexCrudProvider
 	/** @internal Raw connection for the direct engine's shadow-receiver settlement path. */
 	get __knexConn(): Knex {
 		return this.knex
+	}
+	/** Whether the configured dialect serves full returning snapshots (pg-family only). */
+	supportsWriteReturning(): boolean {
+		const raw =
+			(this.knex as unknown as { client?: { dialect?: string; config?: { client?: string } } })
+				.client?.dialect ??
+			(this.knex as unknown as { client?: { config?: { client?: string } } }).client?.config
+				?.client ??
+			''
+		const dialect = String(raw).toLowerCase()
+		return (
+			dialect === 'pg' ||
+			dialect === 'postgres' ||
+			dialect === 'postgresql' ||
+			dialect === 'redshift' ||
+			dialect === 'cockroachdb' ||
+			dialect === 'pglite' ||
+			dialect === 'sqlite3' ||
+			dialect === 'better-sqlite3'
+		)
 	}
 	from<Entry>(tableName: string): KnexQuerySource<Entry> {
 		return new KnexQuerySource<Entry>(this.knex, tableName, undefined, this.owner)
@@ -2322,6 +2380,7 @@ function compileMergePlan<Target extends object, Source>(
 ): CompiledMerge {
 	const table = target.handle
 	const source = command.source as unknown as KnexQuerySource<Source> | null
+	assertReadableSource(source, 'mergeFrom')
 	if (
 		source == null ||
 		typeof (source as KnexQuerySource<Source>).toSQL !== 'function' ||

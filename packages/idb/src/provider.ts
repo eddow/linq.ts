@@ -1,5 +1,6 @@
 import {
 	ACud,
+	assertReadableSource,
 	type CUD,
 	type IterableRoot,
 	MemQuerySource,
@@ -93,10 +94,12 @@ export class IndexedDbProvider
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
-		if (command.kind === 'mergeFrom')
+		if (command.kind === 'mergeFrom') {
+			assertReadableSource(command.source, 'mergeFrom')
 			throw new Error(
 				'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
 			)
+		}
 		return runIdbCommand(this.config, target, command, result)
 	}
 }
@@ -136,10 +139,12 @@ export class IndexedDbTransaction extends ACud<string> implements Transaction<st
 	): Promise<number | readonly Target[]> {
 		if (this.settled)
 			return Promise.reject(new Error('Transaction has already been committed or rolled back.'))
-		if (c.kind === 'mergeFrom')
+		if (c.kind === 'mergeFrom') {
+			assertReadableSource(c.source, 'mergeFrom')
 			throw new Error(
 				'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
 			)
+		}
 		return runIdbCommand(this.config, t, c, r)
 	}
 	async commit(): Promise<void> {

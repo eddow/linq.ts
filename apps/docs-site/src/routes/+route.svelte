@@ -134,6 +134,7 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 			{ href: '/lq/syntax', label: 'LQ syntax' },
 			{ href: '/lq/join-group', label: 'Joins & grouping' },
 			{ href: '/lq/expressions', label: 'Expression language' },
+			{ href: '/lq/writes', label: 'LQ writes' },
 			{ href: '/lq/plugin', label: 'Build plugin' },
 		],
 	},

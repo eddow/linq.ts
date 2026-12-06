@@ -1,5 +1,3 @@
-schema: spec-driven
-
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
 # Include constraints an agent cannot infer by reading the code.
@@ -30,9 +28,18 @@ schema: spec-driven
 #     archive:
 #       guidance:
 #         - Summarize the archive outcome before finishing
+schema: spec-driven
+
+rules:
+  tasks:
+    - Include final verification tasks at the end of tasks.md: run tests, run Biome check, and update apps/docs-site for any changed behavior or APIs.
+
 operations:
+  apply:
+    guidance:
+      - Before marking implementation complete, run the test suite and Biome (`npx biome check .` or your package script) and update `apps/docs-site` if behavior, CLI flags, config, or user-facing features changed.
   archive:
     guidance:
-      - Review changes before archiving, only give a feedback and do not archive if implementation is problematic or lacunary
-      - Run the test suite and biome before archiving a change.
-      - update apps/docs-site according to what has changed
+      - STOP before running `openspec archive`. Perform a critical code review against the spec and tasks. If anything is missing or broken, report the issues and DO NOT archive.
+      - Run the project test suite and Biome (`npx biome check .`). If either fails, fix the errors or abort archiving.
+      - Inspect `apps/docs-site` and update relevant documentation to match all code changes before archiving.

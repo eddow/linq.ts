@@ -21,7 +21,7 @@
  * defaulting to `"lq"`.
  */
 import { findLqTemplates, validateSource, validateSourceWithRanges } from '@linq.ts/lq/plugin'
-import { checkSingleFromTemplate, type ElementProps } from './typecheck'
+import { checkSingleFromTemplate, checkWriteTemplate, type ElementProps } from './typecheck'
 
 export type { LqTemplateInfo } from './types'
 export { findLqTemplates, validateSource, validateSourceWithRanges }
@@ -200,6 +200,17 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 					const bodyStart = t.start + openRel + 1
 					const body = source.slice(bodyStart, t.end - 1)
 					const resolve = makeTemplateResolver(program, fileName, body, bodyStart)
+					// Write templates bind their target / insertion-source
+					// variables; read templates use the single-from path.
+					// Dynamic sources stay runtime-authoritative: an unresolvable
+					// placeholder degrades to the syntax-only ranges above.
+					const write = checkWriteTemplate(body, resolve)
+					if (write !== null) {
+						for (const d of write) {
+							ranges.push({ start: t.start, end: t.end, message: d.message })
+						}
+						continue
+					}
 					for (const d of checkSingleFromTemplate(body, resolve)) {
 						// Template-local clause fragment -> source offset: find the
 						// fragment text after the template start.

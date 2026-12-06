@@ -1,4 +1,5 @@
 import type { DbValue, JoinKind, SyncQuerySource } from '@linq.ts/core/provide'
+import { assertReadableSource } from '@linq.ts/core/provide'
 
 export type IdbOp =
 	| { kind: 'where'; run: (row: never) => boolean; parsed: DbValue }
@@ -80,6 +81,7 @@ export function isShapeOp(op: IdbOp): boolean {
 }
 
 export async function materializeOther(other: unknown): Promise<unknown[]> {
+	assertReadableSource(other, 'set operation other')
 	const q = other as { toArray?: unknown; syncSource?: SyncQuerySource<unknown> }
 	if (other != null && typeof q.toArray === 'function') {
 		if (q.syncSource) return q.syncSource.toArray()
@@ -97,6 +99,7 @@ export async function materializeOther(other: unknown): Promise<unknown[]> {
 	return [...(other as Iterable<unknown>)]
 }
 export function materializeOtherSync(other: unknown): unknown[] {
+	assertReadableSource(other, 'join/groupJoin inner')
 	const q = other as { toArray?: unknown }
 	if (other != null && typeof q.toArray === 'function') {
 		const maybe = (other as { syncSource?: SyncQuerySource<unknown> }).syncSource

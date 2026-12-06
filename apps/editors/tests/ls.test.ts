@@ -200,6 +200,38 @@ describe('lq-editors language service', () => {
 		// member-position guard holds with placeholders in the mix: one `where`
 		expect(texts('keyword').filter((t) => t === 'where')).to.have.length(1)
 	})
+	it('write syntax errors match runtime clause-index diagnostics (custom tags too)', () => {
+		const BT = String.fromCharCode(96)
+		const bad = `const q = lq${BT}update u in \${t} orderby u.id select { age: 1 }${BT}`
+		expect(diagnosticsFor(bad, 'f.ts').join('\n')).to.match(/clause 2 \(orderby\)/)
+		expect(diagnosticsFor(bad, 'f.ts').join('\n')).to.match(/not supported in a write template/)
+		const custom = `const q = linq${BT}update u in \${t} orderby u.id select { age: 1 }${BT}`
+		expect(diagnosticsFor(custom, 'f.ts', 'linq').join('\n')).to.match(/clause 2 \(orderby\)/)
+		expect(diagnosticsFor(custom, 'f.ts')).to.deep.equal([])
+		expect(diagnosticsFor(`const q = lq${BT}delete u in \${t}${BT}`, 'f.ts')).to.deep.equal([])
+	})
+	it('write-head range variables declare (semantic tokens) under the custom tag', () => {
+		const legend = makeLegend()
+		const BT = String.fromCharCode(96)
+		const src = `const q = lq${BT}update u in \${t} where u.age > 0 select { age: 1 }${BT}`
+		const data = computeSemanticTokens(src, 'lq', legend).data
+		const lines = src.split('\n')
+		const texts = (type: LqLegend['tokenTypes'][number]): string[] => {
+			const idx = legend.tokenTypes.indexOf(type)
+			const out: string[] = []
+			for (let j = 0; j < data.length; j += 5) {
+				if (data[j + 3] === idx)
+					out.push(lines[data[j]].slice(data[j + 1], data[j + 1] + data[j + 2]))
+			}
+			return out
+		}
+		expect(texts('keyword')).to.include('update')
+		expect(texts('variable').filter((t) => t === 'u').length).to.be.greaterThan(0)
+		const custom = src.replace('lq`', 'linq`')
+		expect(computeSemanticTokens(custom, 'linq', legend).data.length / 5).to.be.greaterThan(0)
+		expect(computeSemanticTokens(custom, 'lq', legend).data).to.deep.equal([])
+	})
+
 	it('scope is diagnostics parity (completion is a named follow-up)', () => {
 		// Decided in lq-parity-finishing task 5.1: the service ships template
 		// location + verbatim diagnostics; member completion/hover for

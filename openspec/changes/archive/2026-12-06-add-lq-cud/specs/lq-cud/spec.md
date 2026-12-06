@@ -24,7 +24,7 @@ LQ SHALL accept update u in ${target} followed by optional repeated where clause
 
 ### Requirement: Target-bound CUD dispatch
 
-Write LQ SHALL require a writable engine binding and preserve its executor, owner, and scope. Dispatch SHALL use existing command count/returning behavior and propagate cardinality, permissions, transaction lifetime, and supported version checks. Read-only or unsupported targets SHALL reject before mutation. The DSL SHALL NOT infer a transaction executor from a shared owner alone.
+Write LQ SHALL require a writable engine binding and preserve its executor, owner, and scope. Dispatch SHALL use existing command count/returning behavior and propagate cardinality, permissions, transaction lifetime, and supported version checks. Read-only or unsupported targets SHALL reject before mutation. The DSL SHALL NOT infer a transaction executor from a shared owner alone. (Note: EFL is not yet implemented — see `add-efl-engine`; until it ships, EFL sets reject unsupported direct CUD syntax without bypassing tracking or `saveChanges`.)
 
 #### Scenario: Scoped target
 - **WHEN** a write LQ uses a transaction-bound direct target

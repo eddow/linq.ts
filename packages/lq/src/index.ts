@@ -9,10 +9,14 @@
  * node-only code (`plugin.ts`). The build plugin lives in `./plugin` and
  * the editor grammars in `./grammars`.
  */
-import type { QuerySource } from '@linq.ts/core'
+import type { QuerySource, WriteOnlyQuerySource } from '@linq.ts/core'
 import { desugar } from './desugar'
 import { parseLqBody } from './parser'
 
+export type { WriteCommandOptions } from '@linq.ts/core'
+export { writeOptions } from '@linq.ts/core'
+export type { LqWriteAnalysis, LqWriteKind } from './desugar'
+export { constructLqWrite } from './desugar'
 export { GRAMMAR_DEF, LQ_VERSION } from './grammar-def'
 export type { ParsedClause, ParsedQuery } from './parser'
 export { LqSyntaxError } from './parser'
@@ -47,13 +51,31 @@ export function validateLqTemplate(strings: TemplateStringsArray, valuesLength: 
 	parseLqBody(body, valuesLength)
 }
 
+/**
+ * Common LQ result across read and write templates (task 4.4).
+ *
+ * One fixed content-independent signature: read templates lower to lazy
+ * ordinary query sources, write templates to lazy write-only command
+ * sources. Query methods (`count`/`toArray`/…) stay universally callable;
+ * TypeScript's `Awaited` conservatively expresses a query object or numeric
+ * write result. The tag NEVER promises `PromiseLike`, never infers the
+ * operation kind from template text, and never claims ordinary query await
+ * executes — writes alone implement `then` (await-as-count). Lowering never
+ * routes a fresh write source through `Promise.resolve`/async assimilation
+ * (that would execute it eagerly); only the consumer's own `await` does.
+ */
+export type LqResult<Output> = QuerySource<Output> | WriteOnlyQuerySource<Output>
+
 function lqTag<Output = unknown>(
 	strings: TemplateStringsArray,
 	...values: unknown[]
-): QuerySource<Output> {
+): LqResult<Output> {
 	const body = interleave(strings)
 	const plan = desugar<Output>(body, values)
-	return plan.run()
+	// NB: `plan.run()` returns the source unawaited — routing the fresh
+	// write command through `Promise.resolve`/async-return would assimilate
+	// (execute) it immediately. Only the caller's own `await` runs it.
+	return plan.run() as LqResult<Output>
 }
 
 export default lqTag

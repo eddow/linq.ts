@@ -14,9 +14,12 @@ export type {
 	TransactionalCUD,
 	WriteCommand,
 	WriteTarget,
+	WriteTargetBinding,
 } from './cud'
+export { getWriteBinding, requireWriteBinding, WRITE_TARGET_BINDING } from './cud'
 export {
 	type DirectProvider,
+	type DirectStore,
 	type DirectTable,
 	type DirectTransactionTargets,
 	type DirectWrites,
@@ -24,3 +27,5 @@ export {
 	type EntryOfTarget,
 	type WithDirectTransaction,
 } from './direct-crud'
+export type { PendingWriteOptions, WriteCommandOptions } from './write-only'
+export { normalizeWriteOptions, writeOptions } from './write-only'

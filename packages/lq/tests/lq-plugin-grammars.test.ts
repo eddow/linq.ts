@@ -4,7 +4,13 @@ import { expect } from 'chai'
 import { GRAMMAR_DEF } from '../src/grammar-def'
 import { getMonarchDef, getTextMateGrammar, getTreeSitterRules } from '../src/grammars'
 import { parseLqBody } from '../src/parser'
-import { compileSource, findLqTemplates, lqPlugin, validateSource } from '../src/plugin'
+import {
+	compileBody,
+	compileSource,
+	findLqTemplates,
+	lqPlugin,
+	validateSource,
+} from '../src/plugin'
 
 // File samples embed raw lq`...` templates. A block comment holds the
 // backtick char so no test source ever nests template literals (BT === '`').
@@ -86,6 +92,94 @@ describe('lq-build-plugin', () => {
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
 		expect((plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.equal(null)
 	})
+	it('write validation uses the shared write path with runtime-identical diagnostics', () => {
+		expect(validateSource(lqFile('delete u in ${t}'), 'f.ts')).to.deep.equal([])
+		expect(validateSource(lqFile('insert in ${t} select { id: 1 }'), 'f.ts')).to.deep.equal([])
+		expect(validateSource(lqFile('update u in ${t} select { age: 1 }'), 'f.ts')).to.deep.equal([])
+		expect(validateSource(lqFile('delete u in ${t} select { age: 1 }'), 'f.ts').join(NL)).to.match(
+			/takes no terminal `select`/
+		)
+		expect(
+			validateSource(lqFile('update u in ${t} orderby u.id select { age: 1 }'), 'f.ts').join(NL)
+		).to.match(/orderby.*not supported in a write template/)
+		expect(
+			validateSource(lqFile('update u in ${t} where y select { age: 1 }'), 'f.ts').join(NL)
+		).to.match(/unknown range variable 'y'/)
+	})
+
+	it('write compile emits via the shared constructor with one evaluation and runtime parity', async () => {
+		const { constructLqWrite } = await import('../src/desugar')
+		const { MemCrudProvider } = await import('@linq.ts/core')
+		const { directCrud } = await import('@linq.ts/core/direct')
+		// Runtime/compile parity: same computed update, same affected count.
+		const body = 'update u in ${t} where u.id === ${id} select { age: 34 }'
+		const code = compileBody(body)
+		expect(code, 'structural write should compile').to.be.a('string')
+		expect(code).to.include('constructLqWrite')
+		const rows = [{ id: 1, age: 20 }]
+		const rowsR = [{ id: 1, age: 20 }]
+		const t = directCrud(MemCrudProvider.instance).from(rows)
+		const tR = directCrud(MemCrudProvider.instance).from(rowsR)
+		void tR
+		type BuiltWrite = ReturnType<typeof constructLqWrite>
+		const fn = new Function('constructLqWrite', 't', 'id', `return (${code as string})`) as (
+			c: typeof constructLqWrite,
+			tt: typeof t,
+			id: number
+		) => BuiltWrite
+		// One placeholder evaluation: wrap expressions that count their calls.
+		let targetEvals = 0
+		let idEvals = 0
+		const counting = new Function(
+			'constructLqWrite',
+			'mkTarget',
+			'mkId',
+			`return (${(code as string).replace(/__v0: \(t\)/, '__v0: (mkTarget())').replace(/__v1: \(id\)/, '__v1: (mkId())')})`
+		) as (c: typeof constructLqWrite, mt: () => typeof t, mi: () => number) => BuiltWrite
+		const mkTarget = () => {
+			targetEvals++
+			return t
+		}
+		const mkId = () => {
+			idEvals++
+			return 1
+		}
+		const compiled = counting(constructLqWrite, mkTarget, mkId)
+		expect(targetEvals).to.equal(1)
+		expect(idEvals).to.equal(1)
+		// Zero construction-time mutation: rows untouched until the terminal runs.
+		expect(rows).to.deep.equal([{ id: 1, age: 20 }])
+		const [a, b] = await Promise.all([compiled.count(), compiled.count()])
+		expect(a).to.equal(1)
+		expect(b).to.equal(1)
+		expect(rows).to.deep.equal([{ id: 1, age: 34 }])
+		const lq = (await import('../src/index')).default
+		const rt = lq`update u in ${tR} where u.id === ${1} select { age: 34 }`
+		expect(await rt.count()).to.equal(1)
+		expect(rowsR).to.deep.equal([{ id: 1, age: 34 }])
+		// One execution under repeat consumption: same instance, shared result.
+		expect(await compiled.count()).to.equal(1)
+		// Unsupported emission shapes fall back to the runtime tag.
+		expect(compileBody('update u in ${t} orderby u.id select { age: 1 }')).to.equal(null)
+		expect(
+			validateSource(lqFile('update u in ${t} orderby u.id select { age: 1 }'), 'f.ts')
+		).to.have.length(1)
+		// Sourcemapped diagnostics: compile mode surfaces validation errors identically.
+		const plugin = lqPlugin({ mode: 'compile' })
+		expect(() =>
+			(plugin.transform as (c: string, id: string) => unknown)(
+				lqFile('update u in ${t} orderby u.id select { age: 1 }'),
+				'f.ts'
+			)
+		).to.throw(/not supported in a write template/)
+		// Compile transform splices the shared-helper import for writes.
+		const compiledFile = (plugin.transform as (c: string, id: string) => unknown)(
+			`import lq from '@linq.ts/lq'\n${lqFile('delete u in ${t}')}`,
+			'f.ts'
+		) as { code: string }
+		expect(compiledFile.code).to.include('constructLqWrite')
+		void fn
+	})
 	it('finds template spans', () => {
 		expect(findLqTemplates(`a lq${BT}from u in x select u${BT} b`)).to.have.length(1)
 	})
@@ -128,6 +222,26 @@ describe('lq-grammars', () => {
 			expect(mo).to.include(kw)
 			expect(ts).to.include(kw)
 		}
+	})
+	it('write keywords lex as clauses/heads but stay expressions as members/keys', () => {
+		const NUL = String.fromCharCode(0)
+		// Clause heads split; member/object-key spellings stay expressions.
+		const q = parseLqBody(
+			`update u in ${NUL}0${NUL} where u.delete === ${NUL}1${NUL} select { update: u.update }`,
+			2
+		)
+		expect(q.clauses.map((c) => c.kind)).to.deep.equal(['update', 'where', 'select'])
+		const del = parseLqBody(`delete u in ${NUL}0${NUL} where u.archived`, 1)
+		expect(del.clauses.map((c) => c.kind)).to.deep.equal(['delete', 'where'])
+		const ins = parseLqBody(`insert in ${NUL}0${NUL} select { id: 1 }`, 1)
+		expect(ins.clauses.map((c) => c.kind)).to.deep.equal(['insert', 'select'])
+		// Generated artifacts carry the write keywords as clause keywords…
+		const tm = JSON.stringify(getTextMateGrammar())
+		for (const kw of ['update', 'delete', 'insert']) {
+			expect(tm).to.include(kw)
+		}
+		// …with the member-position guard, so `u.delete` colours as property.
+		expect(tm).to.include('(?<![.A-Za-z0-9_])')
 	})
 	it('member named like a keyword lexes as member, clause still splits', () => {
 		const NUL = String.fromCharCode(0)

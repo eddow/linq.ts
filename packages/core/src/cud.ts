@@ -97,6 +97,14 @@ export interface CUD<Handle = unknown> {
 		target: WriteTarget<Target, Handle>,
 		command: WriteCommand<NoInfer<Target>, Source>
 	): Promise<readonly Target[]>
+	/**
+	 * Optional capability probe: whether this executor can serve `rows` mode
+	 * (full affected snapshots) for write commands. The shared write-target
+	 * binding and `WriteOnlyQuerySource` preflight this before evaluating
+	 * sources or mutating, so unsupported returning modes reject early.
+	 * Defaults to `true` (memory, IndexedDB); SQL providers override by dialect.
+	 */
+	supportsWriteReturning?(): boolean
 }
 
 export interface Transaction<Handle = unknown> extends CUD<Handle> {
@@ -328,6 +336,99 @@ export function guardScopedQuery<Entry>(
 		},
 	}
 	return wrap(source)
+}
+
+/**
+ * Shared target-bound CUD dispatch capability (task 3.1).
+ *
+ * The direct engine publishes this on every writable root it creates,
+ * including transaction-scoped bound roots. LQ lowering calls the binding
+ * instead of reconstructing an executor from `owner`, so scoped transactions
+ * keep their actual executor (transaction, not parent provider).
+ *
+ * Raw read roots and arrays carry no binding and are invalid write targets.
+ * Future engines (EFL — see `add-efl-engine`, not yet implemented) may publish
+ * a compatible binding only when they define the corresponding command/result
+ * lifecycle; until then their sets reject unsupported direct CUD syntax without
+ * bypassing tracking or `saveChanges`. Third-party/foreign targets fail
+ * explicitly via `getWriteBinding`.
+ */
+export const WRITE_TARGET_BINDING = Symbol.for('linq.ts/write-target-binding')
+
+/**
+ * Dispatch functions captured with the real executor and original target.
+ * `options` are the pending `writeOptions` (see `write-only.ts`) merged into
+ * the command the LQ layer builds.
+ */
+export interface WriteTargetBinding<Entry extends object = object, Handle = unknown> {
+	/** Original writable root handle (table name, store name, live collection). */
+	readonly handle: Handle
+	/** Opaque provider provenance shared with the owning executor. */
+	readonly owner: object
+	/** Run the command, returning the affected count. */
+	execute<Source = unknown>(command: WriteCommand<NoInfer<Entry>, Source>): Promise<number>
+	/**
+	 * Run the command, returning affected snapshots. May reject synchronously
+	 * when the target/dialect cannot produce returning rows — LQ preflights
+	 * this before evaluating sources so unsupported modes fail without mutation.
+	 */
+	executeReturning<Source = unknown>(
+		command: WriteCommand<NoInfer<Entry>, Source>
+	): Promise<readonly Entry[]>
+	/** Preflight: whether this target can serve `rows` mode (returning). */
+	supportsReturning(): boolean
+}
+
+/**
+ * Read the shared dispatch binding from a candidate write target.
+ *
+ * Probes `value[WRITE_TARGET_BINDING]` through the prototype chain (so the
+ * direct engine's proxy views cooperate) and accepts provider wrappers that
+ * forward it as an own/inherited property. Anything else — raw roots, arrays,
+ * derived queries, read-only sources — yields `undefined` and the caller
+ * rejects with a target error.
+ */
+export function getWriteBinding<Entry extends object = object, Handle = unknown>(
+	value: unknown
+): WriteTargetBinding<Entry, Handle> | undefined {
+	if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return undefined
+	const binding = (value as Record<PropertyKey, unknown>)[WRITE_TARGET_BINDING]
+	if (binding != null && typeof binding === 'object') {
+		const b = binding as Partial<WriteTargetBinding<Entry, Handle>>
+		if (
+			typeof b.execute === 'function' &&
+			typeof b.executeReturning === 'function' &&
+			typeof b.supportsReturning === 'function' &&
+			'handle' in (b as object)
+		) {
+			return b as WriteTargetBinding<Entry, Handle>
+		}
+	}
+	return undefined
+}
+
+/**
+ * Require a dispatch binding on `target`, validating executor ownership.
+ *
+ * @param expectedOwner - owning executor the binding must share (rejects foreign targets)
+ */
+export function requireWriteBinding<Entry extends object = object, Handle = unknown>(
+	target: unknown,
+	expectedOwner: object,
+	op = 'write'
+): WriteTargetBinding<Entry, Handle> {
+	const binding = getWriteBinding<Entry, Handle>(target)
+	if (!binding) {
+		throw new Error(
+			`${op} target must be a writable engine root with a write-target binding ` +
+				`(compose it via directCrud(provider).from(...)/table(...)/store(...)); ` +
+				`raw read roots and arrays are not valid write targets.`
+		)
+	}
+	if (binding.owner !== expectedOwner) {
+		throw new Error(`${op} target belongs to another CUD executor.`)
+	}
+	return binding
 }
 
 /**

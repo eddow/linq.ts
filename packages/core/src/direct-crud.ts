@@ -1,5 +1,13 @@
-import type { CUD, Match, Patch, ScopedTransactionalCUD, WriteCommand, WriteTarget } from './cud'
-import { guardScopedQuery, hasScopedTransactions } from './cud'
+import type {
+	CUD,
+	Match,
+	Patch,
+	ScopedTransactionalCUD,
+	WriteCommand,
+	WriteTarget,
+	WriteTargetBinding,
+} from './cud'
+import { guardScopedQuery, hasScopedTransactions, WRITE_TARGET_BINDING } from './cud'
 import type { QuerySource } from './query'
 import { cached1, overProto } from './utils'
 
@@ -159,7 +167,8 @@ export type DirectProvider<Provider extends { from: (...args: any[]) => QuerySou
 	'from'
 > &
 	WithDirectTransaction<Provider> &
-	DirectTable<Provider> & {
+	DirectTable<Provider> &
+	DirectStore<Provider> & {
 		/**
 		 * Object collections: the engine wraps writable roots, so direct
 		 * methods are statically available. (`Entry[] | Set<Entry>` is the
@@ -189,11 +198,86 @@ export type DirectTable<Provider> = Provider extends {
 	: unknown
 
 /**
+ * Conditional `store()` override: when the provider declares a writable
+ * `store(name)` root (IndexedDB), the composed view returns it with
+ * {@link DirectWrites} so it can also serve as a named transaction target.
+ * Providers without `store()` get no extra member.
+ */
+export type DirectStore<Provider> = Provider extends {
+	store: (name: string) => infer Root
+}
+	? {
+			store<Entry extends object>(
+				name: string
+			): Root extends WriteTarget<Entry, infer _H> ? Root & DirectWrites<Entry> : Root
+		}
+	: unknown
+
+/**
  * Compose engine + provider in userland: wrap any provider's writable `from()`
  * roots with {@link DirectWrites}. When the provider supports declared-target
  * scoped transactions, the composed view also exposes `transaction()`.
  * Neither side imports the other — both only share the `cud.ts`/`query` contracts.
  */
+/**
+ * Publish the shared target-bound dispatch binding on one writable root.
+ *
+ * Wraps `source` so the binding is visible through the proxy (`get`,
+ * `has`, `getOwnPropertyDescriptor`) while reads delegate to the underlying
+ * root and writes run through the direct mixin. The binding captures the
+ * real dispatch executor (`dispatchExecutor`: raw provider for plain roots,
+ * live transaction for scoped roots) plus the original handle, and its
+ * `owner` matches the bound root's `owner` so `requireWriteBinding` accepts
+ * roots from this view and rejects foreign ones.
+ */
+function withWriteBinding<Entry extends object, Handle>(
+	source: WriteTarget<Entry, Handle>,
+	writes: DirectWrites<Entry>,
+	dispatchExecutor: CUD<Handle>,
+	boundOwner: object
+): WriteTarget<Entry, Handle> & DirectWrites<Entry> {
+	const binding: WriteTargetBinding<Entry, Handle> = {
+		handle: source.handle,
+		owner: boundOwner,
+		execute: <Source>(command: WriteCommand<NoInfer<Entry>, Source>) =>
+			dispatchExecutor.execute(
+				{
+					handle: source.handle,
+					owner: (dispatchExecutor as { owner: unknown }).owner,
+				} as WriteTarget<Entry, Handle>,
+				command
+			),
+		executeReturning: <Source>(command: WriteCommand<NoInfer<Entry>, Source>) =>
+			dispatchExecutor.executeReturning(
+				{
+					handle: source.handle,
+					owner: (dispatchExecutor as { owner: unknown }).owner,
+				} as WriteTarget<Entry, Handle>,
+				command
+			),
+		supportsReturning: () =>
+			typeof (dispatchExecutor as Partial<CUD<Handle>>).supportsWriteReturning === 'function'
+				? (dispatchExecutor as CUD<Handle>).supportsWriteReturning!()
+				: true,
+	}
+	const view = overProto(source, writes)
+	return new Proxy(view as object, {
+		get(t, p, r) {
+			if (p === WRITE_TARGET_BINDING) return binding
+			return Reflect.get(t, p, r)
+		},
+		has(t, p) {
+			if (p === WRITE_TARGET_BINDING) return true
+			return Reflect.has(t, p)
+		},
+		getOwnPropertyDescriptor(t, p) {
+			if (p === WRITE_TARGET_BINDING)
+				return { value: binding, writable: false, enumerable: false, configurable: true }
+			return Reflect.getOwnPropertyDescriptor(t, p)
+		},
+	}) as WriteTarget<Entry, Handle> & DirectWrites<Entry>
+}
+
 export const directCrud = cached1(
 	<Provider extends CUD<any> & { from: (...args: any[]) => QuerySource<any> }>(
 		executor: Provider
@@ -203,7 +287,12 @@ export const directCrud = cached1(
 			from(...args: Parameters<Provider['from']>) {
 				const source = executor.from.apply(provider, args)
 				return 'handle' in source
-					? overProto(source as WriteTarget<object>, directPrototype(provider))
+					? withWriteBinding(
+							source as WriteTarget<object>,
+							directPrototype(provider),
+							executor as unknown as CUD<unknown>,
+							(provider as unknown as { owner?: unknown }).owner ?? provider
+						)
 					: source
 			},
 		}
@@ -215,7 +304,26 @@ export const directCrud = cached1(
 				// roots to the composed owner (transaction targets validate).
 				const source = (tableFn as (...a: unknown[]) => object).apply(provider, args)
 				return 'handle' in source
-					? overProto(source as WriteTarget<object>, directPrototype(provider))
+					? withWriteBinding(
+							source as WriteTarget<object>,
+							directPrototype(provider),
+							executor as unknown as CUD<unknown>,
+							(provider as unknown as { owner?: unknown }).owner ?? provider
+						)
+					: source
+			}
+		}
+		if ('store' in executor && typeof (executor as Record<string, unknown>).store === 'function') {
+			const storeFn = (executor as unknown as { store: (...a: unknown[]) => unknown }).store
+			proto.store = function store(...args: unknown[]) {
+				const source = (storeFn as (...a: unknown[]) => object).apply(provider, args)
+				return 'handle' in source
+					? withWriteBinding(
+							source as WriteTarget<object>,
+							directPrototype(provider),
+							executor as unknown as CUD<unknown>,
+							(provider as unknown as { owner?: unknown }).owner ?? provider
+						)
 					: source
 			}
 		}
@@ -378,16 +486,50 @@ async function runDirectTransaction(
 			const trxOwned = Object.create(writeTarget as object, {
 				owner: { value: (trx as { owner?: unknown }).owner, enumerable: true },
 			})
-			const boundRoot = overProto(
-				Object.create(writeTarget as object, {
-					owner: { value: (providerView as { owner?: unknown }).owner, enumerable: true },
-				}),
-				directPrototype({
-					execute: (_t: unknown, c: unknown) =>
-						(trx as unknown as CUD<unknown>).execute(trxOwned as never, c as never),
-					executeReturning: (_t: unknown, c: unknown) =>
-						(trx as unknown as CUD<unknown>).executeReturning(trxOwned as never, c as never),
-				} as unknown as CUD<unknown>)
+			// Transaction-scoped dispatch binding: the actual executor is the
+			// live transaction (not the parent provider), so LQ lowering
+			// through the binding observes the transaction's staged view and
+			// rolls back with it. `owner` matches the bound root's view owner.
+			const trxExecutor = trx as unknown as CUD<unknown>
+			const boundWrites = directPrototype({
+				execute: (_t: unknown, c: unknown) =>
+					(trx as unknown as CUD<unknown>).execute(trxOwned as never, c as never),
+				executeReturning: (_t: unknown, c: unknown) =>
+					(trx as unknown as CUD<unknown>).executeReturning(trxOwned as never, c as never),
+			} as unknown as CUD<unknown>)
+			const binding: WriteTargetBinding<object, unknown> = {
+				handle: (baseTarget as { handle: unknown }).handle,
+				owner: (providerView as { owner?: unknown }).owner as object,
+				execute: (command) => trxExecutor.execute(trxOwned as never, command as never),
+				executeReturning: (command) =>
+					trxExecutor.executeReturning(trxOwned as never, command as never),
+				supportsReturning: () =>
+					typeof (trxExecutor as Partial<CUD<unknown>>).supportsWriteReturning === 'function'
+						? trxExecutor.supportsWriteReturning!()
+						: true,
+			}
+			const boundRoot = new Proxy(
+				overProto(
+					Object.create(writeTarget as object, {
+						owner: { value: (providerView as { owner?: unknown }).owner, enumerable: true },
+					}),
+					boundWrites
+				) as object,
+				{
+					get(t, p, r) {
+						if (p === WRITE_TARGET_BINDING) return binding
+						return Reflect.get(t, p, r)
+					},
+					has(t, p) {
+						if (p === WRITE_TARGET_BINDING) return true
+						return Reflect.has(t, p)
+					},
+					getOwnPropertyDescriptor(t, p) {
+						if (p === WRITE_TARGET_BINDING)
+							return { value: binding, writable: false, enumerable: false, configurable: true }
+						return Reflect.getOwnPropertyDescriptor(t, p)
+					},
+				}
 			)
 			bound[key] = boundRoot
 		}
