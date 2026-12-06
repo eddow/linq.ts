@@ -1,4 +1,4 @@
-# lq-v1-core Specification
+# lq-core Specification
 
 ## Purpose
 
@@ -40,7 +40,7 @@ parameters (never text-interpolated).
 ### Requirement: From-where-orderby-select desugaring
 
 The system SHALL support single `from` + repeatable `where` + `orderby` +
-terminal `select` in v1: chained `where` composes conjunctively;
+terminal `select`: chained `where` composes conjunctively;
 `orderby k [ascending|descending] (, k2 …)` maps the first key to
 `orderBy`/`orderByDescending` and the rest to `thenBy`/`thenByDescending`
 (`ascending` is the default); `select` accepts object literals, scalar

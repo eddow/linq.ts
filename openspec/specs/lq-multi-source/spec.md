@@ -1,4 +1,4 @@
-# lq-v2-multi-source Specification
+# lq-multi-source Specification
 
 ## Purpose
 

@@ -1,4 +1,4 @@
-# lq-v2-join Specification
+# lq-join Specification
 
 ## Purpose
 

@@ -1,4 +1,4 @@
-# lq-v2-group Specification
+# lq-group Specification
 
 ## Purpose
 

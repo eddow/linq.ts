@@ -21,5 +21,3 @@ export const ORDER_DIRECTIONS = ['ascending', 'descending'] as const
 export const INTO_KEYWORD = 'into' as const
 /** `from x in g.DefaultIfEmpty()` — the left-join marker call. */
 export const DEFAULT_IF_EMPTY = 'DefaultIfEmpty' as const
-
-export const V2_ONLY_CLAUSES: ReadonlySet<string> = new Set(['join', 'group', 'let'])

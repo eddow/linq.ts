@@ -128,7 +128,7 @@ function validateBody(body: string): void {
 			if (m) sourceIdx.add(Number(m[1]))
 		}
 	}
-	// v2 left-join reuses the same inner source as its join: also stubbed.
+	// Left-join reuses the same inner source as its join: also stubbed.
 	const analysis = analyzeStructure(marked, count)
 	if (analysis) {
 		sourceIdx.add(analysis.sourceIndex)

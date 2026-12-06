@@ -95,7 +95,7 @@ new range variable. One terminal `select` ends the query (no clause may follow i
 | `src/plugin.ts` | `./plugin` build plugin (node-only): `findLqTemplates`, `validateSource` / `validateSourceWithRanges` (fail builds with runtime-identical diagnostics), `compileBody` / `compileSource` (emit `from(…).where(…).select(…)` for analyzable templates, else fall back to the runtime tag), `lqPlugin({ mode: 'validate-only' \| 'compile', tag })`. |
 | `src/grammar-def.ts` | Single source of truth: `GRAMMAR_DEF` (clauses / contextual / directions / expressions), `LQ_VERSION`. Add a keyword here, regenerate artifacts. |
 | `src/grammars.ts` | `./grammars` pure builders: `expressionRules()` (ordered tokenizer: strings → placeholders → calls → keywords → members → constants → numbers → operators → punctuation), `getTextMateGrammar()` / `getMonarchDef()` / `getTreeSitterRules()`. |
-| `src/keywords.ts` | Granular keyword re-exports (`CLAUSE_KEYWORDS`, `JOIN_SUB_KEYWORDS`, `GROUP_SUB_KEYWORDS`, `ORDER_DIRECTIONS`, `INTO_KEYWORD`, `DEFAULT_IF_EMPTY`, `V2_ONLY_CLAUSES`). |
+| `src/keywords.ts` | Granular keyword re-exports (`CLAUSE_KEYWORDS`, `JOIN_SUB_KEYWORDS`, `GROUP_SUB_KEYWORDS`, `ORDER_DIRECTIONS`, `INTO_KEYWORD`, `DEFAULT_IF_EMPTY`). |
 
 Expression language: the `linq` JS-compatible fragment surface (`acorn` `ecmaVersion: 2020`):
 comparison / arithmetic / logical / nullish / ternary / unary, string ops

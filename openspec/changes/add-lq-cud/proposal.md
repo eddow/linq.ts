@@ -23,7 +23,7 @@ LQ currently describes reads while direct CUD requires method syntax. Operation-
 
 ### Modified Capabilities
 
-- `lq-v1-core`: Common tag signature, read/write construction, and source eligibility while preserving existing read behavior.
+- `lq-core`: Common tag signature, read/write construction, and source eligibility while preserving existing read behavior.
 - `lq-build-plugin`: CUD compile/runtime parity and lazy construction.
 - `lq-grammars`: Write keywords, contextual boundaries, and generated editor artifacts.
 - `lq-language-server`: Write clause target/field feedback and shared diagnostics.
