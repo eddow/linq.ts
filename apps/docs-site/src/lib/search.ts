@@ -12,27 +12,144 @@ export interface SearchEntry {
 }
 
 export const searchIndex: SearchEntry[] = [
-	{ href: '/', label: 'Overview', group: 'Start', keywords: 'linq overview from where select orderby quickstart install in-memory sql dsl' },
-	{ href: '/install', label: 'Installation', group: 'Start', keywords: 'install pnpm npm workspace build test biome core knex lq editors' },
-	{ href: '/quickstart', label: 'Quickstart', group: 'Start', keywords: 'quickstart from users where orderby take range deferred toArray toSQL streaming' },
-	{ href: '/core/filtering', label: 'Filtering', group: 'Core', keywords: 'where filter predicate first single last elementAt orDefault any all contains' },
-	{ href: '/core/projection', label: 'Projection', group: 'Core', keywords: 'select projection map shape distinct value equality stableKey' },
-	{ href: '/core/ordering-paging', label: 'Ordering & paging', group: 'Core', keywords: 'orderBy orderByDescending thenBy skip take skipWhile takeWhile reverse chunk paging page' },
-	{ href: '/core/joins', label: 'Joins', group: 'Core', keywords: 'join groupJoin scope outer inner DefaultIfEmpty left join group join' },
-	{ href: '/core/set-ops', label: 'Set operations', group: 'Core', keywords: 'union intersect except concat distinct sequenceEqual unionBy intersectBy exceptBy distinctBy' },
-	{ href: '/core/aggregations', label: 'Aggregations', group: 'Core', keywords: 'count sum avg min max aggregate groupBy aggregateBy countBy probe' },
-	{ href: '/cud-engines', label: 'CUD engines', group: 'Writes', keywords: 'cud engines direct directCrud writable insert update delete upsert mergeFrom provider entities lib db read-only' },
-	{ href: '/cud-engines/direct', label: 'direct engine', group: 'Writes', keywords: 'direct directCrud MemCrudProvider insert insertGet update updateGet delete deleteGet upsert mergeFrom match patch allowFullTable expected one' },
-	{ href: '/knex/provider', label: 'Provider setup', group: 'Knex SQL', keywords: 'knex provider setup sqlite postgres table from range repeat empty KnexQueryProvider' },
-	{ href: '/knex/sql-lowering', label: 'SQL lowering', group: 'Knex SQL', keywords: 'toSQL toQueryPlan lowering parameterized bindings deferred ir DbValue engine join set ops CTE' },
-	{ href: '/knex/streaming', label: 'Streaming', group: 'Knex SQL', keywords: 'streaming cursor for await iterate buffer probe LIMIT executedQueries statement budget' },
-	{ href: '/knex/diagnostics', label: 'Diagnostics & budgets', group: 'Knex SQL', keywords: 'diagnostics executedQueries budget unsupported materialize error catalog boolean marker case when' },
-	{ href: '/lq/syntax', label: 'LQ syntax', group: 'LQ DSL', keywords: 'lq from where orderby select let comprehension dsl template desugar method calls' },
-	{ href: '/lq/join-group', label: 'LQ joins & grouping', group: 'LQ DSL', keywords: 'join into groupJoin DefaultIfEmpty left join group by into select into continuation range variable' },
-	{ href: '/lq/expressions', label: 'Expression language', group: 'LQ DSL', keywords: 'expression language string ops startsWith contains group aggregates entries count sum avg Math placeholder structural' },
-	{ href: '/lq/plugin', label: 'Build plugin', group: 'LQ DSL', keywords: 'plugin build validate compile validate-only findLqTemplates validateSource compileBody vite diagnostics runtime tag' },
-	{ href: '/editors/vscode', label: 'VSCode extension', group: 'Editors', keywords: 'vscode extension vsix semantic tokens textmate injection linq-ts.lq F5 emit pack marketplace' },
-	{ href: '/editors/ts-plugin', label: 'TS Server plugin', group: 'Editors', keywords: 'typescript server plugin diagnostics tagName validateSourceWithRanges semantic diagnostics create proxy' },
+	{
+		href: '/',
+		label: 'Overview',
+		group: 'Start',
+		keywords: 'linq overview from where select orderby quickstart install in-memory sql dsl',
+	},
+	{
+		href: '/install',
+		label: 'Installation',
+		group: 'Start',
+		keywords: 'install pnpm npm workspace build test biome core knex lq editors',
+	},
+	{
+		href: '/quickstart',
+		label: 'Quickstart',
+		group: 'Start',
+		keywords: 'quickstart from users where orderby take range deferred toArray toSQL streaming',
+	},
+	{
+		href: '/core/filtering',
+		label: 'Filtering',
+		group: 'Core',
+		keywords: 'where filter predicate first single last elementAt orDefault any all contains',
+	},
+	{
+		href: '/core/projection',
+		label: 'Projection',
+		group: 'Core',
+		keywords: 'select projection map shape distinct value equality stableKey',
+	},
+	{
+		href: '/core/ordering-paging',
+		label: 'Ordering & paging',
+		group: 'Core',
+		keywords:
+			'orderBy orderByDescending thenBy skip take skipWhile takeWhile reverse chunk paging page',
+	},
+	{
+		href: '/core/joins',
+		label: 'Joins',
+		group: 'Core',
+		keywords: 'join groupJoin scope outer inner DefaultIfEmpty left join group join',
+	},
+	{
+		href: '/core/set-ops',
+		label: 'Set operations',
+		group: 'Core',
+		keywords:
+			'union intersect except concat distinct sequenceEqual unionBy intersectBy exceptBy distinctBy',
+	},
+	{
+		href: '/core/aggregations',
+		label: 'Aggregations',
+		group: 'Core',
+		keywords: 'count sum avg min max aggregate groupBy aggregateBy countBy probe',
+	},
+	{
+		href: '/cud-engines',
+		label: 'CUD engines',
+		group: 'Writes',
+		keywords:
+			'cud engines direct directCrud writable insert update delete upsert mergeFrom provider entities lib db read-only',
+	},
+	{
+		href: '/cud-engines/direct',
+		label: 'direct engine',
+		group: 'Writes',
+		keywords:
+			'direct directCrud MemCrudProvider insert insertGet update updateGet delete deleteGet upsert mergeFrom match patch allowFullTable expected one',
+	},
+	{
+		href: '/knex/provider',
+		label: 'Provider setup',
+		group: 'Knex SQL',
+		keywords: 'knex provider setup sqlite postgres table from range repeat empty KnexQueryProvider',
+	},
+	{
+		href: '/knex/sql-lowering',
+		label: 'SQL lowering',
+		group: 'Knex SQL',
+		keywords:
+			'toSQL toQueryPlan lowering parameterized bindings deferred ir DbValue engine join set ops CTE',
+	},
+	{
+		href: '/knex/streaming',
+		label: 'Streaming',
+		group: 'Knex SQL',
+		keywords:
+			'streaming cursor for await iterate buffer probe LIMIT executedQueries statement budget',
+	},
+	{
+		href: '/knex/diagnostics',
+		label: 'Diagnostics & budgets',
+		group: 'Knex SQL',
+		keywords:
+			'diagnostics executedQueries budget unsupported materialize error catalog boolean marker case when',
+	},
+	{
+		href: '/lq/syntax',
+		label: 'LQ syntax',
+		group: 'LQ DSL',
+		keywords: 'lq from where orderby select let comprehension dsl template desugar method calls',
+	},
+	{
+		href: '/lq/join-group',
+		label: 'LQ joins & grouping',
+		group: 'LQ DSL',
+		keywords:
+			'join into groupJoin DefaultIfEmpty left join group by into select into continuation range variable',
+	},
+	{
+		href: '/lq/expressions',
+		label: 'Expression language',
+		group: 'LQ DSL',
+		keywords:
+			'expression language string ops startsWith contains group aggregates entries count sum avg Math placeholder structural',
+	},
+	{
+		href: '/lq/plugin',
+		label: 'Build plugin',
+		group: 'LQ DSL',
+		keywords:
+			'plugin build validate compile validate-only findLqTemplates validateSource compileBody vite diagnostics runtime tag',
+	},
+	{
+		href: '/editors/vscode',
+		label: 'VSCode extension',
+		group: 'Editors',
+		keywords:
+			'vscode extension vsix semantic tokens textmate injection linq-ts.lq F5 emit pack marketplace',
+	},
+	{
+		href: '/editors/ts-plugin',
+		label: 'TS Server plugin',
+		group: 'Editors',
+		keywords:
+			'typescript server plugin diagnostics tagName validateSourceWithRanges semantic diagnostics create proxy',
+	},
 ]
 
 export function searchDocs(query: string, limit = 8): SearchEntry[] {

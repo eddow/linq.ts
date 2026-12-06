@@ -103,13 +103,11 @@ describe('directCrud', () => {
 		expect(await table.insert([{ id: 2, gifts: 0 }])).to.equal(1)
 		expect(await table.insertGet([{ id: 3, gifts: 0 }])).to.deep.equal([{ id: 3, gifts: 0 }])
 		expect(await table.update({ id: 1 }, { gifts: 1 })).to.equal(1)
-		expect(await table.updateGet({ id: 2 }, { gifts: 2 })).to.deep.equal([
-			{ id: 2, gifts: 2 },
-		])
+		expect(await table.updateGet({ id: 2 }, { gifts: 2 })).to.deep.equal([{ id: 2, gifts: 2 }])
 		expect(await table.upsert({ id: 3 }, { id: 3, gifts: 9 }, { gifts: 3 })).to.equal(1)
-		expect(await table.upsertGet({ id: 4 }, { id: 4, gifts: 4 }, { gifts: 9 })).to.deep.equal(
-			[{ id: 4, gifts: 4 }]
-		)
+		expect(await table.upsertGet({ id: 4 }, { id: 4, gifts: 4 }, { gifts: 9 })).to.deep.equal([
+			{ id: 4, gifts: 4 },
+		])
 		const source = provider.from([
 			{ id: 1, gifts: 5 },
 			{ id: 5, gifts: 5 },

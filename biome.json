@@ -6,6 +6,7 @@
 			"**/*.js",
 			"**/.vscode/**/*.json",
 			"!**/dist/**/*",
+			"!**/.swelte/**/*",
 			"!**/$types.d.ts",
 			"!**/node_modules/**/*"
 		]

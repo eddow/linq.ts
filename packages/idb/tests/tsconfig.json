@@ -1,0 +1,12 @@
+{
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["mocha", "chai", "node"],
+    "paths": {
+      "@linq.ts/core": ["../core/src"],
+      "@linq.ts/idb": ["../idb/src"]
+    }
+  },
+  "include": ["../src/**/*", "./**/*"]
+}

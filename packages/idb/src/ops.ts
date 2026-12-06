@@ -1,0 +1,85 @@
+import type { DbValue, JoinKind, SyncQuerySource } from '@linq.ts/core/provide'
+
+export type IdbOp =
+	| { kind: 'where'; run: (row: never) => boolean; parsed: DbValue }
+	| { kind: 'select'; run: (row: never) => unknown }
+	| { kind: 'selectScalar'; run: (row: never) => unknown }
+	| { kind: 'order'; orders: { run: (row: never) => unknown; direction: 'asc' | 'desc' }[] }
+	| { kind: 'skip'; n: number }
+	| { kind: 'take'; n: number }
+	| { kind: 'distinct' }
+	| { kind: 'distinctBy'; run: (row: never) => unknown }
+	| { kind: 'defaultIfEmpty'; dft?: unknown; hasDefault: boolean }
+	| {
+			kind: 'set'
+			op: 'union' | 'unionAll' | 'intersect' | 'except'
+			rows: () => Promise<unknown[]>
+	  }
+	| {
+			kind: 'setBy'
+			op: 'union' | 'intersect' | 'except'
+			rows: () => Promise<unknown[]>
+			key: (row: never) => unknown
+	  }
+	| { kind: 'reverse' }
+	| { kind: 'concat'; rows: () => Promise<unknown[]> }
+	| {
+			kind: 'join'
+			inner: () => Promise<unknown[]>
+			outerKey: (row: never) => unknown
+			innerKey: (row: unknown) => unknown
+			result: (outer: never, inner: unknown) => unknown
+			mode: JoinKind
+	  }
+	| {
+			kind: 'groupJoin'
+			inner: () => Promise<unknown[]>
+			outerKey: (row: never) => unknown
+			innerKey: (row: unknown) => unknown
+			result: (outer: never, group: SyncQuerySource<unknown>) => unknown
+	  }
+	| {
+			kind: 'groupBy'
+			key: (row: never) => unknown
+			result: (key: never, group: SyncQuerySource<never>) => unknown
+	  }
+	| {
+			kind: 'aggregateBy'
+			key: (row: never) => unknown
+			seed: unknown
+			func: (acc: never, row: never) => unknown
+	  }
+	| { kind: 'countBy'; key: (row: never) => unknown }
+	| { kind: 'cast'; run: (row: never) => unknown }
+	| { kind: 'ofType'; run: (row: never) => boolean }
+
+export async function materializeOther(other: unknown): Promise<unknown[]> {
+	const q = other as { toArray?: unknown; syncSource?: SyncQuerySource<unknown> }
+	if (other != null && typeof q.toArray === 'function') {
+		if (q.syncSource) return q.syncSource.toArray()
+		if (typeof (other as Iterable<unknown>)[Symbol.iterator] !== 'function') {
+			const arr = await (q.toArray as () => Promise<unknown[]>)()
+			return [...(arr as Iterable<unknown>)]
+		}
+		return [...(other as Iterable<unknown>)]
+	}
+	if (other == null || typeof (other as Iterable<unknown>)[Symbol.iterator] !== 'function') {
+		throw new Error(
+			'IndexedDB set operation over an async QuerySource is not supported: pass Entry[] or a provider root first'
+		)
+	}
+	return [...(other as Iterable<unknown>)]
+}
+export function materializeOtherSync(other: unknown): unknown[] {
+	const q = other as { toArray?: unknown }
+	if (other != null && typeof q.toArray === 'function') {
+		const maybe = (other as { syncSource?: SyncQuerySource<unknown> }).syncSource
+		if (maybe) return maybe.toArray()
+		throw new Error(
+			'IndexedDB join/groupJoin of an async QuerySource is not supported: pass Inner[] or a sync source instead'
+		)
+	}
+	if (other == null || typeof (other as Iterable<unknown>)[Symbol.iterator] !== 'function')
+		throw new Error('join/groupJoin inner must be iterable')
+	return [...(other as Iterable<unknown>)]
+}

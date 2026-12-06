@@ -1,7 +1,7 @@
-import { defineConfig } from 'vite'
-import tailwindcss from '@tailwindcss/vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { swelte } from '@swelte/ssr-qjs'
+import tailwindcss from '@tailwindcss/vite'
+import { defineConfig } from 'vite'
 import svelteConfig from './svelte.config.js'
 
 // section 1.3 streaming: client <await> needs Svelte experimental.async.
@@ -9,7 +9,14 @@ import svelteConfig from './svelte.config.js'
 // so this flag never reaches sync renderRoute.
 const svelteOptions = {
 	...svelteConfig,
-	compilerOptions: { ...((svelteConfig as { compilerOptions?: Record<string, unknown> }).compilerOptions ?? {}), experimental: { ...((((svelteConfig as { compilerOptions?: { experimental?: Record<string, unknown> } }).compilerOptions ?? {}).experimental ?? {}) as Record<string, unknown>), async: true } },
+	compilerOptions: {
+		...((svelteConfig as { compilerOptions?: Record<string, unknown> }).compilerOptions ?? {}),
+		experimental: {
+			...(((svelteConfig as { compilerOptions?: { experimental?: Record<string, unknown> } })
+				.compilerOptions?.experimental ?? {}) as Record<string, unknown>),
+			async: true,
+		},
+	},
 }
 
 const vBackendUrl =
@@ -28,4 +35,3 @@ export default defineConfig({
 		}),
 	],
 })
-

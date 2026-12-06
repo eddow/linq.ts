@@ -33,11 +33,7 @@ export interface DirectWrites<Entry extends object> {
 	delete(match: Match<Entry>, options?: DeleteOptions): Promise<number>
 	deleteGet(match: Match<Entry>, options?: DeleteOptions): Promise<readonly Entry[]>
 	upsert(match: Match<Entry>, insert: Entry, patch: Patch<Entry>): Promise<number>
-	upsertGet(
-		match: Match<Entry>,
-		insert: Entry,
-		patch: Patch<Entry>
-	): Promise<readonly Entry[]>
+	upsertGet(match: Match<Entry>, insert: Entry, patch: Patch<Entry>): Promise<readonly Entry[]>
 	mergeFrom<Source>(
 		source: QuerySource<Source>,
 		match: (target: Entry, source: Source) => boolean,

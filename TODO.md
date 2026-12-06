@@ -9,4 +9,4 @@
 - lq cud?
 - entities crud-engine
 - dogfood
-- direct-crud & transactions
+- cachedProvider
