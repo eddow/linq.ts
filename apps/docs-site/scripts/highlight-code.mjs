@@ -49,3 +49,14 @@ mkdirSync(libDir, { recursive: true });
 writeFileSync(outFile, body);
 console.log(`[highlight-code] wrote ${outFile} (${keys.length} snippets)`);
 
+// Keep the generated file biome-clean: the committed file is formatted
+// (single quotes, no semicolons), while JSON.stringify emits double
+// quotes + semicolons. Format in place; skip silently when offline/biome
+// is unavailable (predev/prebuild still leave correct, unformatted output).
+try {
+	const { execFileSync } = await import('node:child_process');
+	execFileSync('npx', ['biome', 'check', '--write', outFile], { stdio: 'ignore' });
+} catch {
+	/* leave unformatted — `pnpm biome` at the repo root fixes it */
+}
+

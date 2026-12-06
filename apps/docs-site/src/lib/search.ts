@@ -136,7 +136,8 @@ export const searchIndex: SearchEntry[] = [
 		href: '/lq/syntax',
 		label: 'LQ syntax',
 		group: 'LQ DSL',
-		keywords: 'lq from where orderby select let comprehension dsl template desugar method calls',
+		keywords:
+			'lq from where orderby select let comprehension dsl template desugar method calls receiver shorthand projection bare field duplicate output',
 	},
 	{
 		href: '/lq/join-group',

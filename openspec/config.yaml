@@ -30,3 +30,9 @@ schema: spec-driven
 #     archive:
 #       guidance:
 #         - Summarize the archive outcome before finishing
+operations:
+  archive:
+    guidance:
+      - Review changes before archiving, only give a feedback and do not archive if implementation is problematic or lacunary
+      - Run the test suite and biome before archiving a change.
+      - update apps/docs-site according to what has changed

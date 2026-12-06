@@ -363,6 +363,24 @@ const rows = await lq\`
 	select { name: u.name, age: u.age }
 \`.toArray()`,
 	},
+	'lq-receiver': {
+		lang: 'ts',
+		code: `// receiver shorthand: select u.{ ... } copies fields from u
+// without repeating the range variable
+const slim = await lq\`
+	from u in \${users}
+	select u.{ id, name: u.name.toLowerCase() }
+\`.toArray()
+// same as: select { id: u.id, name: u.name.toLowerCase() }
+
+// bare fields copy the receiver; explicit entries keep
+// their scope (joined range variables stay readable)
+const joined = await lq\`
+	from u in \${users}
+	join d in depts on u.deptId equals d.id
+	select u.{ id, department: d.name }
+\`.toArray()`,
+	},
 	'lq-group': {
 		lang: 'ts',
 		code: `// joins + grouping
