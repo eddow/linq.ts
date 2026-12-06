@@ -1,5 +1,6 @@
 import { from } from '@linq.ts/core'
 import { expect } from 'chai'
+import lq from '../src/index'
 import { compileSource, validateSource } from '../src/plugin'
 
 // File samples embed raw lq`...` templates without nesting template literals (BT === '`').
@@ -193,5 +194,88 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
 		expect(compileSource(src, 'f.ts')).to.deep.equal([])
+	})
+
+	it('receiver shorthand compiles to the ordinary object emission', async () => {
+		const users = [
+			{ name: 'a', age: 20, deptId: 1 },
+			{ name: 'b', age: 30, deptId: 2 },
+		]
+		await check(
+			'from u in ${users} where u.age > 25 select u.{ name, age: u.age + 1 }',
+			{ users },
+			() =>
+				Promise.resolve(
+					from(users)
+						.where((u) => u.age > 25)
+						.select((u) => ({ name: u.name, age: u.age + 1 }))
+						.toArray()
+				)
+		)
+	})
+
+	it('receiver shorthand with a bound placeholder validates and falls back like the expanded form', async () => {
+		// Value placeholders in expression position are runtime-tag shapes by
+		// design (the static gate rejects NUL markers): both forms validate
+		// clean, both fall back to the runtime tag, and runtime rows match.
+		const bodies = [
+			'from u in ${users} where u.age > ${min} select u.{ name }',
+			'from u in ${users} where u.age > ${min} select { name: u.name }',
+		]
+		for (const body of bodies) {
+			expect(validateSource(lqFile(body), 'f.ts'), body).to.deep.equal([])
+			expect(compileSource(lqFile(body), 'f.ts'), body).to.deep.equal([])
+		}
+		const users = [
+			{ name: 'a', age: 20 },
+			{ name: 'b', age: 30 },
+		]
+		const min = 25
+		const short = await lq<{
+			name: string
+		}>`from u in ${users} where u.age > ${min} select u.{ name }`.toArray()
+		const expanded = await lq<{
+			name: string
+		}>`from u in ${users} where u.age > ${min} select { name: u.name }`.toArray()
+		expect(short).to.deep.equal(expanded)
+		expect(expanded).to.deep.equal([{ name: 'b' }])
+	})
+
+	it('joined receiver shorthand compiles to the ordinary join emission', async () => {
+		const users = [
+			{ name: 'a', age: 20, deptId: 1 },
+			{ name: 'b', age: 30, deptId: 2 },
+		]
+		const depts = [
+			{ id: 1, name: 'x' },
+			{ id: 2, name: 'y' },
+		]
+		await check(
+			'from u in ${users} join d in ${depts} on u.deptId equals d.id select u.{ user: u.name, dept: d.name }',
+			{ users, depts },
+			() =>
+				Promise.resolve(
+					from(users)
+						.join(
+							depts,
+							(u) => u.deptId,
+							(d: { id: number }) => d.id,
+							(u, d) => ({ user: u.name, dept: d!.name })
+						)
+						.toArray()
+				)
+		)
+	})
+
+	it('duplicate output fields fail validation in both forms', () => {
+		for (const body of [
+			'from u in ${users} select u.{ name, name: u.name }',
+			'from u in ${users} select { name: u.name, name: u.name }',
+		]) {
+			expect(validateSource(lqFile(body), 'f.ts').join('\n'), body).to.match(
+				/duplicate output field 'name'/
+			)
+			expect(compileSource(lqFile(body), 'f.ts'), body).to.deep.equal([])
+		}
 	})
 })

@@ -23,6 +23,41 @@ const deptCounts = await lq`
 `.toArray()
 ```
 
+## Receiver shorthand projections
+
+`select u.{ ... }` copies fields from one entity without repeating the range
+variable — shorthand for the ordinary object form with the same provider
+behavior and laziness:
+
+```ts
+// select u.{ id, name: u.name.toLowerCase() } means:
+// select { id: u.id, name: u.name.toLowerCase() }
+const slim = await lq`
+  from u in ${users}
+  select u.{ id, name: u.name.toLowerCase() }
+`.toArray()
+
+// Joined fields keep their scope: bare `id` copies `u.id`,
+// explicit `department` reads the joined range variable.
+const joined = await lq`
+  from u in ${users}
+  join d in ${depts} on u.deptId equals d.id
+  select u.{ id, department: d.name }
+`.toArray()
+```
+
+Rules:
+
+* The receiver must be a visible range variable (`unknown range variable`
+  otherwise, naming clause 2-style call sites as usual).
+* Only top-level bare fields expand (`key` → `key: receiver.key`).
+  Explicit entries keep their expression scope and can compute or rename.
+* Output names must be unique across bare and explicit entries
+  (`duplicate output field`), including equivalent quoted spellings
+  (`name` vs `'name'`); the diagnostic points at the original select.
+* A bare field reads the receiver even when a `let` binding shares its
+  name (`select u.{ id }` with `let id = …` projects `u.id`).
+
 ## Clauses
 
 ```text

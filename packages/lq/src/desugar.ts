@@ -28,9 +28,11 @@ import {
 } from '@linq.ts/core/provide'
 import { parse } from 'acorn'
 import {
+	assertNoDuplicateOutputKeys,
 	isBareRangeRef,
 	LqSyntaxError,
 	matchDefaultIfEmpty,
+	normalizeSelectFragment,
 	parseLqBody,
 	sourcePlaceholderIndex,
 	splitFromFragment,
@@ -265,6 +267,25 @@ function isSelectManyTarget(srcText: string): boolean {
 	return /\.[A-Za-z_][A-Za-z0-9_]*$/.test(srcText.trim())
 }
 
+/**
+ * Range variables visible to a select projection: the live range vars plus,
+ * for a pending `join … into g`, the stashed outer alias and group alias
+ * (C# keeps BOTH live until `select`; the `groupJoin` path fuses them at the
+ * terminal select).
+ */
+function visibleSelectVars(
+	rangeVars: ReadonlySet<string>,
+	pendingJoins: ReadonlyArray<{ outerVar: string; intoVar: string | null }>
+): Set<string> {
+	const out = new Set(rangeVars)
+	const last = pendingJoins[pendingJoins.length - 1]
+	if (last?.intoVar) {
+		out.add(last.outerVar)
+		out.add(last.intoVar)
+	}
+	return out
+}
+
 export interface DesugarPlan<Output> {
 	run(): QuerySource<Output>
 	clauseCount: number
@@ -278,7 +299,7 @@ export interface LqOrderKey {
 export type LqEmitOp =
 	| { type: 'where' }
 	| { type: 'orderby'; keys: LqOrderKey[] }
-	| { type: 'select' }
+	| { type: 'select'; selectFrag: string }
 	| { type: 'pass' }
 	| { type: 'let'; name: string }
 	| { type: 'selectMany'; rangeVar: string; outerVar: string; member: string }
@@ -714,11 +735,21 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 						text,
 						'subqueries (`from … select` inside an expression) are not supported — materialize with toArray() first'
 					)
+				// `selectInto` projections normalize receiver form the same way
+				// (the receiver still denotes a visible range variable here).
+				const normalizedExpr = normalizeSelectFragment(
+					intoSplit[0].trim(),
+					visibleSelectVars(rangeVars, pendingJoins),
+					index,
+					kind,
+					text
+				)
+				assertNoDuplicateOutputKeys(normalizedExpr, index, kind, text)
 				ops.push({
 					type: 'selectInto',
 					clauseIndex: index,
 					text,
-					expr: intoSplit[0].trim(),
+					expr: normalizedExpr,
 					intoVar: intoSplit[1].trim(),
 				})
 				if (
@@ -738,7 +769,18 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 				selectSeen = true
 				if (joinPending) joinPending = false
 				lastGroupOp = null
-				ops.push({ type: 'select', clauseIndex: index, text })
+				// Receiver shorthand normalizes BEFORE let rewrites reach the
+				// fragment, so bare `id` binds to `u.id` even when a let named
+				// `id` exists (per spec, the projected `id` reads `u.id`).
+				const normalized = normalizeSelectFragment(
+					frag,
+					visibleSelectVars(rangeVars, pendingJoins),
+					index,
+					kind,
+					text
+				)
+				assertNoDuplicateOutputKeys(normalized, index, kind, text)
+				ops.push({ type: 'select', clauseIndex: index, text, selectFrag: normalized })
 			}
 			continue
 		}
@@ -973,17 +1015,45 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 			if (intoSplit) {
 				const expr = intoSplit[0].trim()
 				const intoVar = intoSplit[1].trim()
-				if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(intoVar) || !parseable(expandLets(expr, lets)))
+				const normalizedExpr = normalizeSelectFragment(
+					expr,
+					new Set([...rangeVars, ...pendingJoins.flatMap((j) => [j.outerVar, j.intoVar])]),
+					index,
+					kind,
+					text
+				)
+				try {
+					assertNoDuplicateOutputKeys(normalizedExpr, index, kind, text)
+				} catch {
+					return null
+				}
+				if (
+					!/^[A-Za-z_][A-Za-z0-9_]*$/.test(intoVar) ||
+					!parseable(expandLets(normalizedExpr, lets))
+				)
 					return null
 				selectSeen = false
-				ops.push({ type: 'selectInto', expr, intoVar })
+				ops.push({ type: 'selectInto', expr: normalizedExpr, intoVar })
 				rangeVars.clear()
 				rangeVars.add(intoVar)
 				deferredInto = true
 			} else {
-				if (!parseable(expandLets(frag, lets))) return null
+				let normalized: string
+				try {
+					normalized = normalizeSelectFragment(
+						frag,
+						new Set([...rangeVars, ...pendingJoins.flatMap((j) => [j.outerVar, j.intoVar])]),
+						index,
+						kind,
+						text
+					)
+					assertNoDuplicateOutputKeys(normalized, index, kind, text)
+				} catch {
+					return null
+				}
+				if (!parseable(expandLets(normalized, lets))) return null
 				selectSeen = true
-				ops.push({ type: 'select' })
+				ops.push({ type: 'select', selectFrag: normalized })
 			}
 			continue
 		}
@@ -1230,7 +1300,7 @@ export function emitMethodCalls(analysis: LqAnalysis, markedBody: string, exprs:
 	const clauses = parseLqBody(markedBody, exprs.length).clauses
 	for (let k = 0; k < analysis.ops.length; k++) {
 		const op = analysis.ops[k]
-		const clauseText = clauses[k + 1].text.trim()
+		const clauseText = op.type === 'select' ? op.selectFrag : clauses[k + 1].text.trim()
 		if (op.type === 'let') continue
 		if (op.type === 'where') {
 			parts.push(`.where((${scope[0]}) => (${splice(clauseText)}))`)
@@ -1865,7 +1935,11 @@ function executeOps(
 				scope = ['__grouprow']
 				continue
 			}
-			const rawFrag = inlinePlaceholders(text, values, clauseIndex, 'select')
+			// Structural pass already normalized receiver form into ordinary
+			// object form (BEFORE let rewrites) and dup-checked; `text` stays
+			// the original for diagnostics.
+			const selectFrag = (op.selectFrag as string) ?? text
+			const rawFrag = inlinePlaceholders(selectFrag, values, clauseIndex, 'select')
 			const pair = carriedPairFor(ops, op)
 			const exprFrag = applyLets(
 				pair ? rewritePairFragment(rawFrag, pair.outer, pair.inner) : rawFrag,
@@ -2348,7 +2422,15 @@ function applyGroupSelect(
 	// the group: `g.key` → `key`, `g.count()` → `entries.count()` (see rewriteGroupFragment).
 	const intoVar = (groupOp as Record<string, unknown>).intoVar as string | null | undefined
 	const groupAlias = typeof intoVar === 'string' && intoVar !== '' ? intoVar : gscope[0]
-	const rawFrag0 = applyLets(inlinePlaceholders(text, values, clauseIndex, 'select'), lets)
+	const rawFrag0 = applyLets(
+		inlinePlaceholders(
+			(selectOp.selectFrag as string) ?? (selectOp.text as string),
+			values,
+			clauseIndex,
+			'select'
+		),
+		lets
+	)
 	const rewritten0 = rawFrag0.trim()
 	// Scalar group projection (`select g.key`) has no groupBy-result shape:
 	// project an object (`select { k: g.key }`) or materialize first.

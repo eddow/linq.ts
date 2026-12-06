@@ -77,4 +77,45 @@ describe('lq knex parity', () => {
 		}
 		expect((err as Error).message).to.match(/need the filter before the projection on Knex/)
 	})
+	it('receiver shorthand matches the expanded object on both providers', async () => {
+		const users = provider.from<User>('users')
+		const short = await lq<{
+			name: string
+			dept: string
+		}>`from u in ${users} where u.age > 25 select u.{ name, dept: u.department }`.toArray()
+		const expanded = await lq<{
+			name: string
+			dept: string
+		}>`from u in ${users} where u.age > 25 select { name: u.name, dept: u.department }`.toArray()
+		expect([...short].sort()).to.deep.equal([...expanded].sort())
+		const local = await lq<{
+			name: string
+			dept: string
+		}>`from u in ${arrayUsers} where u.age > 25 select u.{ name, dept: u.department }`.toArray()
+		expect([...local].sort()).to.deep.equal([...expanded].sort())
+	})
+	it('receiver shorthand in a joined projection matches on both providers', async () => {
+		const users = provider.from<User>('users')
+		const departments = provider.from<Department>('departments')
+		const remote = await lq<{
+			user: string
+			dept: string
+		}>`from u in ${users} join d in ${departments} on u.department equals d.name select u.{ user: u.name, dept: d.name }`.toArray()
+		const local = await lq<{
+			user: string
+			dept: string
+		}>`from u in ${arrayUsers} join d in ${arrayDepartments} on u.department equals d.name select u.{ user: u.name, dept: d.name }`.toArray()
+		expect([...remote].sort()).to.deep.equal([...local].sort())
+	})
+	it('receiver shorthand binds placeholders as parameters on Knex', async () => {
+		const users = provider.from<User>('users')
+		const min = 25
+		const rows = await lq<{
+			name: string
+			senior: boolean
+		}>`from u in ${users} where u.age > ${min} select u.{ name, senior: u.age > ${min} }`.toArray()
+		expect(rows.length).to.be.greaterThan(0)
+		expect(executedQueries[executedQueries.length - 1].bindings).to.include(min)
+		expect(executedQueries[executedQueries.length - 1].sql).to.not.include(`'${min}'`)
+	})
 })

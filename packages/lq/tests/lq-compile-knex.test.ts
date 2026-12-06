@@ -58,4 +58,22 @@ describe('lq-compile knex parity (emitted calls run on Knex)', () => {
 		expect(sort(emitted)).to.deep.equal(sort(expected))
 		expect(emitted.length).to.be.greaterThan(0)
 	})
+
+	it('compiled receiver shorthand returns runtime-identical rows on Knex', async () => {
+		const users = provider.from<User>('users')
+		const body = 'from u in ${users} where u.age > 25 select u.{ name, dept: u.department }'
+		const [compiled] = compileSource(lqFile(body), 'f.ts')
+		expect(compiled, 'should compile').to.not.equal(undefined)
+		// eslint-disable-next-line @typescript-eslint/no-implied-eval
+		const fn = new Function('from', 'users', `return (${compiled.code}).toArray()`) as (
+			...args: unknown[]
+		) => Promise<unknown[]>
+		const emitted = await fn(users, users)
+		const expected = await lq<{
+			name: string
+			dept: string
+		}>`from u in ${users} where u.age > 25 select { name: u.name, dept: u.department }`.toArray()
+		expect([...emitted].sort()).to.deep.equal([...expected].sort())
+		expect(emitted.length).to.be.greaterThan(0)
+	})
 })

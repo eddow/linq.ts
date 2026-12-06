@@ -19,7 +19,13 @@
  * diagnostics), owned by the follow-up.
  */
 
-import { markSourcePlaceholders, parseLqBody, sourcePlaceholderIndex } from '@linq.ts/lq/plugin'
+import {
+	expandReceiverBody,
+	markSourcePlaceholders,
+	matchReceiverProjection,
+	parseLqBody,
+	sourcePlaceholderIndex,
+} from '@linq.ts/lq/plugin'
 import { parse } from 'acorn'
 
 export interface LqTypeDiagnostic {
@@ -80,6 +86,17 @@ export function analyzeSingleFrom(body: string): {
 	}
 }
 
+/** Expand a receiver-shorthand select when the receiver is the range var. */
+function expandReceiverSelect(fragment: string, rangeVar: string): string {
+	try {
+		const m = matchReceiverProjection(fragment)
+		if (!m || m.receiver !== rangeVar) return fragment
+		return expandReceiverBody(m.receiver, m.body)
+	} catch {
+		return fragment
+	}
+}
+
 /** `u` in `u.nam`, or null for `Math.floor` / globals. */
 function memberBase(member: { object?: unknown }): string | null {
 	const obj = member.object as { type?: string; name?: string } | undefined
@@ -107,7 +124,12 @@ function checkFragment(
 	// Value-position placeholders lower to `0` (opaque + skipped): `!= 0`
 	// keeps the comparison parseable without flagging the placeholder.
 	const NUL = String.fromCharCode(0)
-	const lowered = fragment.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), '0')
+	// Receiver shorthand (`u.{ id, ... }`) is not a JS expression: expand it
+	// to the ordinary object form first so unknown members (`u.nam`) report
+	// exactly as they do for `select { nam: u.nam }`. Malformed bodies stay
+	// unexpanded and fail the parse below silently, as before.
+	const selectFrag = expandReceiverSelect(fragment, rangeVar)
+	const lowered = selectFrag.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), '0')
 	let ast: unknown
 	try {
 		ast = parse(`(${lowered})`, { ecmaVersion: 2020 })

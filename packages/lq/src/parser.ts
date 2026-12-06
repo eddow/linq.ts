@@ -467,6 +467,310 @@ export function fragmentPlaceholders(fragment: string): number[] {
 	return out
 }
 
+// ---------------------------------------------------------------------------
+// Receiver shorthand projections (`u.{ id, name: ... }`)
+// ---------------------------------------------------------------------------
+// Recognized at the LQ select-projection boundary while user-visible aliases
+// are still in scope: structural token boundaries for the receiver plus
+// balanced braces, then the body parses under the ordinary object rules.
+// Regex-based splitting could misread nested expressions, quoted text and
+// placeholders, so the scanner below is string/placeholder aware.
+
+/** Skip a `\0i\0` placeholder marker starting at `i`; returns the index after it. */
+function skipNulMarker(src: string, i: number): number {
+	let j = i + 1
+	while (j < src.length && src[j] !== '\0') j++
+	return Math.min(j + 1, src.length)
+}
+
+/** Skip a source-level `${...}` interpolation starting at `i` (balanced). */
+function skipInterpolation(src: string, i: number): number {
+	let depth = 0
+	let j = i
+	while (j < src.length) {
+		if (src[j] === '$' && src[j + 1] === '{') {
+			depth++
+			j += 2
+			continue
+		}
+		if (src[j] === '{') {
+			depth++
+			j++
+			continue
+		}
+		if (src[j] === '}') {
+			depth--
+			j++
+			if (depth === 0) break
+			continue
+		}
+		j++
+	}
+	return j
+}
+
+/** Skip a quoted literal starting at `i` (escapes + backtick `${}` nests). */
+function skipQuoted(src: string, i: number): number {
+	const quote = src[i]
+	let j = i + 1
+	while (j < src.length) {
+		const ch = src[j]
+		if (quote === '`' && ch === '$' && src[j + 1] === '{') {
+			j = skipInterpolation(src, j)
+			continue
+		}
+		if (ch === '\\') {
+			j += 2
+			continue
+		}
+		j++
+		if (ch === quote) break
+	}
+	return j
+}
+
+interface StructuralDepth {
+	paren: number
+	bracket: number
+	brace: number
+}
+
+/**
+ * Walk `src` from `start`, feeding structural characters AND opaque spans
+ * (strings, NUL markers, `${...}` interpolations) to `cb` with the current
+ * nesting depths. Depths update before `cb` runs, so a closing brace that
+ * returns its level to zero reports zero. Return true from `cb` to stop.
+ */
+function eachSegment(
+	src: string,
+	start: number,
+	// biome-ignore lint/suspicious/noConfusingVoidType: callbacks use bare `return` to continue and `return true` to stop; `void` expresses the optional return
+	cb: (text: string, index: number, d: StructuralDepth, opaque: boolean) => boolean | void
+): void {
+	const d: StructuralDepth = { paren: 0, bracket: 0, brace: 0 }
+	let i = start
+	while (i < src.length) {
+		const ch = src[i]
+		if (ch === '\0') {
+			const j = skipNulMarker(src, i)
+			if (cb(src.slice(i, j), i, d, true) === true) return
+			i = j
+			continue
+		}
+		if (ch === '$' && src[i + 1] === '{') {
+			const j = skipInterpolation(src, i)
+			if (cb(src.slice(i, j), i, d, true) === true) return
+			i = j
+			continue
+		}
+		if (ch === '"' || ch === "'" || ch === '`') {
+			const j = skipQuoted(src, i)
+			if (cb(src.slice(i, j), i, d, true) === true) return
+			i = j
+			continue
+		}
+		if (ch === '(') d.paren++
+		else if (ch === ')') d.paren--
+		else if (ch === '[') d.bracket++
+		else if (ch === ']') d.bracket--
+		else if (ch === '{') d.brace++
+		else if (ch === '}') d.brace--
+		if (cb(ch, i, d, false) === true) return
+		i++
+	}
+}
+
+/**
+ * Match a receiver-shorthand projection `receiver.{ ... }` structurally: a
+ * leading identifier, a `.`, then balanced braces through the end of the
+ * fragment (trailing whitespace only). Returns the receiver and the raw
+ * body between the braces, or null when the fragment is not receiver form.
+ */
+export function matchReceiverProjection(
+	fragment: string
+): { receiver: string; body: string } | null {
+	const head = fragment.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\{/)
+	if (head?.index !== 0) return null
+	const openIdx = head[0].length - 1
+	let closeIdx = -1
+	let ok = true
+	eachSegment(fragment, openIdx, (text, i, d, opaque) => {
+		if (opaque) return
+		if (d.paren < 0 || d.bracket < 0 || d.brace < 0) {
+			ok = false
+			return true
+		}
+		if (text === '}' && d.brace === 0) {
+			closeIdx = i
+			return true
+		}
+	})
+	if (!ok || closeIdx === -1) return null
+	if (!/^\s*$/.test(fragment.slice(closeIdx + 1))) return null
+	return { receiver: head[1], body: fragment.slice(openIdx + 1, closeIdx) }
+}
+
+/** Split an object body (between the outer braces) on top-level commas. */
+export function splitTopLevelEntries(body: string): string[] {
+	const parts: string[] = []
+	let cur = ''
+	eachSegment(body, 0, (text, _i, d, opaque) => {
+		if (!opaque && text === ',' && d.paren === 0 && d.bracket === 0 && d.brace === 0) {
+			parts.push(cur)
+			cur = ''
+			return
+		}
+		cur += text
+	})
+	parts.push(cur)
+	return parts
+}
+
+/** Index of the first top-level `:` in an entry, or -1 for bare entries. */
+function findTopLevelColon(entry: string): number {
+	let idx = -1
+	eachSegment(entry, 0, (text, i, d, opaque) => {
+		if (!opaque && text === ':' && d.paren === 0 && d.bracket === 0 && d.brace === 0) {
+			idx = i
+			return true
+		}
+	})
+	return idx
+}
+
+const QUOTED_KEY = /^('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")$/
+
+function stripKeyQuotes(key: string): string {
+	if (key.length >= 2) {
+		const first = key[0]
+		const last = key[key.length - 1]
+		if ((first === "'" && last === "'") || (first === '"' && last === '"')) return key.slice(1, -1)
+	}
+	return key
+}
+
+/**
+ * Output name contributed by one top-level projection entry, or null when it
+ * is not statically comparable (spreads, computed keys, malformed entries —
+ * those stay the object parser's to diagnose). Alternate spellings of the
+ * same key (`name`, `'name'`, `"name"`) normalize to one name.
+ */
+export function projectionOutputKey(entry: string): string | null {
+	const t = entry.trim()
+	if (t === '' || t.startsWith('...')) return null
+	const colon = findTopLevelColon(t)
+	const rawKey = (colon === -1 ? t : t.slice(0, colon)).trim()
+	if (rawKey.startsWith('[')) return null
+	if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawKey)) return rawKey
+	if (QUOTED_KEY.test(rawKey)) return stripKeyQuotes(rawKey)
+	return null
+}
+
+/**
+ * Expand a receiver body to ordinary object entries: only top-level bare
+ * entries expand (`key` → `key: receiver.key`); explicit entries stay
+ * verbatim so key order and placeholder positions are preserved.
+ */
+export function expandReceiverBody(receiver: string, body: string): string {
+	const entries = splitTopLevelEntries(body)
+	const expanded = entries.map((e) => {
+		const t = e.trim()
+		if (t === '') {
+			throw new Error(
+				`expected a bare field name or 'key: value' in '${receiver}.{ ... }' (empty entry)`
+			)
+		}
+		if (findTopLevelColon(t) !== -1) return t
+		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(t)) {
+			throw new Error(
+				`expected a bare field name or 'key: value' in '${receiver}.{ ... }' (bare fields copy '${receiver}.<field>'; quote or rename other keys explicitly): \`${t}\``
+			)
+		}
+		return `${t}: ${receiver}.${t}`
+	})
+	return `{ ${expanded.filter((t) => t !== '').join(', ')} }`
+}
+
+/**
+ * Normalize one select-projection fragment: receiver form expands to the
+ * ordinary object form (receiver must be a visible range variable, checked
+ * even when every field is explicit); anything else passes through
+ * unchanged. Diagnostics point at the original select text.
+ */
+export function normalizeSelectFragment(
+	fragment: string,
+	visibleVars: ReadonlySet<string>,
+	clauseIndex: number,
+	kind: string,
+	originalText: string
+): string {
+	const m = matchReceiverProjection(fragment)
+	if (!m) return fragment
+	if (!visibleVars.has(m.receiver)) {
+		throw new LqSyntaxError(
+			clauseIndex,
+			kind,
+			originalText,
+			`lq: clause ${clauseIndex} (${kind}) unknown range variable '${m.receiver}' (visible: ${[...visibleVars].join(', ') || '(none)'}) — check the spelling (join/group/let/second-from/into introduce new range variables): \`${originalText.trim()}\``
+		)
+	}
+	try {
+		return expandReceiverBody(m.receiver, m.body)
+	} catch (e) {
+		throw new LqSyntaxError(
+			clauseIndex,
+			kind,
+			originalText,
+			`lq: clause ${clauseIndex} (${kind}) ${(e as Error).message}: \`${originalText.trim()}\``
+		)
+	}
+}
+
+/**
+ * Reject duplicate output names in an object-form projection, using the same
+ * check for ordinary and receiver-qualified (already expanded) forms,
+ * including equivalent quoted keys. Non-object fragments pass through;
+ * unbalanced fragments stay the object parser's to diagnose.
+ */
+export function assertNoDuplicateOutputKeys(
+	objectFragment: string,
+	clauseIndex: number,
+	kind: string,
+	originalText: string
+): void {
+	const t = objectFragment.trim()
+	if (!t.startsWith('{')) return
+	let closeIdx = -1
+	let ok = true
+	eachSegment(t, 0, (text, i, d, opaque) => {
+		if (opaque) return
+		if (d.paren < 0 || d.bracket < 0 || d.brace < 0) {
+			ok = false
+			return true
+		}
+		if (text === '}' && d.brace === 0) {
+			closeIdx = i
+			return true
+		}
+	})
+	if (!ok || closeIdx === -1) return
+	if (!/^\s*$/.test(t.slice(closeIdx + 1))) return
+	const seen = new Set<string>()
+	for (const entry of splitTopLevelEntries(t.slice(1, closeIdx))) {
+		const key = projectionOutputKey(entry)
+		if (key === null) continue
+		if (seen.has(key)) {
+			throw new LqSyntaxError(
+				clauseIndex,
+				kind,
+				originalText,
+				`lq: clause ${clauseIndex} (${kind}) duplicate output field '${key}' — rename one of them: \`${originalText.trim()}\``
+			)
+		}
+		seen.add(key)
+	}
+}
+
 export function isBareRangeRef(fragment: string, rangeVars: ReadonlySet<string>): boolean {
 	return rangeVars.has(fragment.trim())
 }

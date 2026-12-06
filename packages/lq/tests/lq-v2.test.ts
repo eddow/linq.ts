@@ -269,4 +269,49 @@ describe('lq comprehension (Array)', () => {
 			.toArray()
 		expect(await q.toArray()).to.deep.equal(expected)
 	})
+	it('receiver shorthand copies one side and computes from the other in a join', async () => {
+		const q = lq<{
+			id: number
+			department: string
+		}>`from u in ${users} join d in ${depts} on u.deptId equals d.id select u.{ id, department: d.name }`
+		const expected = await from(users)
+			.join(
+				depts,
+				(u) => u.deptId,
+				(d) => d.id,
+				(o, i) => ({ id: o.id, department: i?.name })
+			)
+			.toArray()
+		expect(await q.toArray()).to.deep.equal(expected)
+	})
+	it('duplicate output names fail in both object forms, quoted or not', async () => {
+		// NOTE: the tag validates eagerly (provider execution stays lazy), so
+		// each template is built inside its thunk; `.toArray()` never runs.
+		const cases: Array<[string, () => unknown]> = [
+			['copy/copy', () => lq`from u in ${users} select u.{ id, id: u.id }`],
+			['copy/explicit', () => lq`from u in ${users} select u.{ name, name: u.name.toLowerCase() }`],
+			[
+				'explicit/explicit',
+				() => lq`from u in ${users} select { name: u.name, name: u.name.toLowerCase() }`,
+			],
+			[
+				'equivalent quoted keys',
+				() => lq`from u in ${users} select { name: u.name, 'name': u.name }`,
+			],
+		]
+		for (const [label, build] of cases) {
+			let err: unknown = null
+			try {
+				build()
+			} catch (e) {
+				err = e
+			}
+			expect((err as Error)?.message ?? `${label}: no error`, label).to.match(
+				/duplicate output field '(name|id)'/
+			)
+			expect((err as Error).message, label).to.match(/clause 2 \(select\)/)
+			// The diagnostic points at the original select text.
+			expect((err as Error).message, label).to.match(/`((u\.\{)|(\{))/)
+		}
+	})
 })

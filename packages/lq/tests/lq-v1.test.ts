@@ -68,4 +68,52 @@ describe('lq core (Array)', () => {
 		expect((err as Error).message).to.match(/clause 2/)
 		expect((err as Error).message).to.match(/x/)
 	})
+	it('receiver shorthand copies bare fields and computes explicit entries', async () => {
+		const q = lq<{
+			id: number
+			name: string
+		}>`from u in ${users} where u.age > 25 select u.{ id, name: u.name.toLowerCase() }`
+		const expected = await from(users)
+			.where((u) => u.age > 25)
+			.select((u) => ({ id: u.id, name: u.name.toLowerCase() }))
+			.toArray()
+		expect(await q.toArray()).to.deep.equal(expected)
+	})
+	it('bare receiver field shadows a same-named let binding', async () => {
+		const q = lq<{ id: number }>`from u in ${users} let id = 99 select u.{ id }`
+		const expected = await from(users)
+			.select((u) => ({ id: u.id }))
+			.toArray()
+		expect(await q.toArray()).to.deep.equal(expected)
+	})
+	it('receiver shorthand rejects an unknown receiver in the select clause', async () => {
+		let err: unknown = null
+		try {
+			await lq`from u in ${users} select x.{ id }`.toArray()
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error).message).to.match(/clause 2 \(select\)/)
+		expect((err as Error).message).to.match(/unknown range variable 'x'/)
+		expect((err as Error).message).to.match(/x\.\{ id \}/)
+	})
+	it('receiver shorthand tolerates nested commas and quoted text', async () => {
+		const q = lq<{
+			id: number
+			tag: string
+			upper: string
+		}>`from u in ${users} where u.age > 20 select u.{ id, tag: u.age > 20 ? 'a,b' : 'c', upper: u.name.toUpperCase() }`
+		expect(await q.toArray()).to.deep.equal([
+			{ id: 1, tag: 'a,b', upper: 'ALICE' },
+			{ id: 2, tag: 'a,b', upper: 'BOB' },
+			{ id: 3, tag: 'a,b', upper: 'CHARLIE' },
+			{ id: 4, tag: 'a,b', upper: 'DAVID' },
+		])
+	})
+	it('receiver shorthand stays lazy until a terminal executes', async () => {
+		const rows = [{ id: 1, name: 'Alice' }]
+		const q = lq<{ id: number }>`from u in ${rows} select u.{ id }`
+		rows.push({ id: 2, name: 'Bob' })
+		expect(await q.toArray()).to.deep.equal([{ id: 1 }, { id: 2 }])
+	})
 })

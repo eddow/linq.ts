@@ -61,4 +61,19 @@ describe('lq-editor typecheck (single-from)', () => {
 		).to.deep.equal([])
 		void BT
 	})
+	it('expands receiver shorthand so unknown members report like the object form', () => {
+		const diags = checkSingleFromTemplate('from u in ${users} select u.{ nam }', resolveUsers)
+		expect(diags).to.have.length(1)
+		expect(diags[0].message).to.match(
+			/lq: clause 2 \(select\) unknown range variable 'u\.nam' \(visible: u\)/
+		)
+		expect(
+			checkSingleFromTemplate('from u in ${users} select u.{ name, age: u.age + 1 }', resolveUsers)
+		).to.deep.equal([])
+		// A receiver that is not the range var is not expanded here: the
+		// syntax validator (validateSource) owns that diagnostic.
+		expect(
+			checkSingleFromTemplate('from u in ${users} select x.{ id }', resolveUsers)
+		).to.deep.equal([])
+	})
 })

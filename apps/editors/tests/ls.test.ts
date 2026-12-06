@@ -146,6 +146,37 @@ describe('lq-editors language service', () => {
 		// the static grammar repository still carries the punctuation rule.
 		expect(legend.tokenTypes).to.not.include('punctuation')
 	})
+	it('receiver projection tokens classify against the original template', () => {
+		const legend = makeLegend()
+		const BT = String.fromCharCode(96)
+		const src = `const q = lq${BT}from u in \${users} select u.{ id, name: u.name.toLowerCase() }${BT}`
+		const data = computeSemanticTokens(src, 'lq', legend).data
+		const texts = (type: (typeof legend.tokenTypes)[number]): string[] => {
+			const idx = legend.tokenTypes.indexOf(type)
+			const lines = src.split('\n')
+			const out: string[] = []
+			for (let j = 0; j < data.length; j += 5) {
+				if (data[j + 3] === idx)
+					out.push(lines[data[j]].slice(data[j + 1], data[j + 1] + data[j + 2]))
+			}
+			return out
+		}
+		// Receiver + range uses stay variables; copied keys are bare (same as
+		// ordinary object keys); explicit values classify as usual.
+		expect(texts('variable').filter((t) => t === 'u')).to.have.length(3)
+		expect(texts('property')).to.deep.equal(['name'])
+		expect(texts('method')).to.deep.equal(['toLowerCase'])
+	})
+	it('receiver shorthand diagnostics point at the original select', () => {
+		const BT = String.fromCharCode(96)
+		const dup = `const q = lq${BT}from u in \${users} select u.{ name, name: u.name }${BT}`
+		expect(diagnosticsFor(dup, 'f.ts').join('\n')).to.match(/duplicate output field 'name'/)
+		expect(diagnosticsFor(dup, 'f.ts').join('\n')).to.match(/clause 2 \(select\)/)
+		const unknown = `const q = lq${BT}from u in \${users} select x.{ id }${BT}`
+		expect(diagnosticsFor(unknown, 'f.ts').join('\n')).to.match(/unknown range variable 'x'/)
+		const clean = `const q = lq${BT}from u in \${users} select u.{ id, name: u.name }${BT}`
+		expect(diagnosticsFor(clean, 'f.ts')).to.deep.equal([])
+	})
 	it('placeholder spans stay opaque and ordered', () => {
 		const legend: LqLegend = makeLegend()
 		const BT = String.fromCharCode(96)
