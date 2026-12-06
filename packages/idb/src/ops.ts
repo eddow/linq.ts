@@ -53,6 +53,32 @@ export type IdbOp =
 	| { kind: 'cast'; run: (row: never) => unknown }
 	| { kind: 'ofType'; run: (row: never) => boolean }
 
+/**
+ * `true` when the op replaces the row shape: a `where` composed after one of
+ * these addresses the NEW shape (projected/joined/grouped rows), so it must
+ * be evaluated after the shape change — not as a store-row residual and not
+ * as key-range input. Shape-preserving ops (`order`/`skip`/`take`/`distinct`/
+ * `distinctBy`/`reverse`/`defaultIfEmpty`/`where`/`ofType`) return `false`.
+ */
+export function isShapeOp(op: IdbOp): boolean {
+	switch (op.kind) {
+		case 'select':
+		case 'selectScalar':
+		case 'cast':
+		case 'join':
+		case 'groupJoin':
+		case 'groupBy':
+		case 'aggregateBy':
+		case 'countBy':
+		case 'set':
+		case 'setBy':
+		case 'concat':
+			return true
+		default:
+			return false
+	}
+}
+
 export async function materializeOther(other: unknown): Promise<unknown[]> {
 	const q = other as { toArray?: unknown; syncSource?: SyncQuerySource<unknown> }
 	if (other != null && typeof q.toArray === 'function') {

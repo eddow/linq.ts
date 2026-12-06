@@ -34,7 +34,8 @@ export const searchIndex: SearchEntry[] = [
 		href: '/core/filtering',
 		label: 'Filtering',
 		group: 'Core',
-		keywords: 'where filter predicate first single last elementAt orDefault any all contains',
+		keywords:
+			'where filter predicate partial object example first single last elementAt orDefault any all contains whereIndexed skipWhile takeWhile snapshot literal null undefined empty conjunction',
 	},
 	{
 		href: '/core/projection',
@@ -66,7 +67,8 @@ export const searchIndex: SearchEntry[] = [
 		href: '/core/aggregations',
 		label: 'Aggregations',
 		group: 'Core',
-		keywords: 'count sum avg min max aggregate groupBy aggregateBy countBy probe',
+		keywords:
+			'count longCount sum avg min max aggregate groupBy aggregateBy countBy probe partial predicate object',
 	},
 	{
 		href: '/cud-engines',
@@ -93,7 +95,7 @@ export const searchIndex: SearchEntry[] = [
 		label: 'SQL lowering',
 		group: 'Knex SQL',
 		keywords:
-			'toSQL toQueryPlan lowering parameterized bindings deferred ir DbValue engine join set ops CTE',
+			'toSQL toQueryPlan lowering parameterized bindings deferred ir DbValue engine join set ops CTE partial predicate object null counterexample structured collation',
 	},
 	{
 		href: '/knex/streaming',
@@ -121,7 +123,7 @@ export const searchIndex: SearchEntry[] = [
 		label: 'Queries & key ranges',
 		group: 'IndexedDB',
 		keywords:
-			'idb keyrange IDBKeyRange only bound cursor index keyPath deferred streaming take ordering paging reverse client-side fallback',
+			'idb keyrange IDBKeyRange only bound cursor index keyPath deferred streaming take ordering paging reverse client-side fallback residual partial predicate object shape projection',
 	},
 	{
 		href: '/idb/writes',

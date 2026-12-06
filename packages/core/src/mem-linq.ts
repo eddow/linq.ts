@@ -1,14 +1,20 @@
 import type { LxValue } from './lx-types'
 import {
+	asPredicate,
 	assertIterableRoot,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
 	compareBy,
+	type IndexedPredicate,
 	InvalidOperationException,
 	type IterableRoot,
 	type JoinKind,
+	normalizeIndexedPredicate,
+	normalizeOptionalPredicate,
+	normalizeRequiredPredicate,
 	type Ordering,
+	type Predicate,
 	type QuerySource,
 	type SyncQuerySource,
 	stableKey,
@@ -243,7 +249,7 @@ function isAsyncSource<Entry>(other: unknown): other is QuerySource<Entry> {
 }
 
 function toRows<Entry>(other: SyncQuerySource<Entry> | IterableRoot<Entry>): Entry[] {
-	if (isSyncSource(other)) return other.toArray()
+	if (isSyncSource<Entry>(other)) return other.toArray()
 	assertIterableRoot(other as Iterable<Entry>, 'set operation other')
 	return [...(other as Iterable<Entry>)]
 }
@@ -362,11 +368,17 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		}
 		return current
 	}
-	where(predicate: (entry: Entry) => boolean): SyncQuerySource<Entry> {
-		return this.cloneWithOp({ kind: 'where', predicate })
+	where(predicate: Predicate<Entry>): SyncQuerySource<Entry> {
+		return this.cloneWithOp({
+			kind: 'where',
+			predicate: normalizeRequiredPredicate(predicate, 'where'),
+		})
 	}
-	whereIndexed(predicate: (entry: Entry, index: number) => boolean): SyncQuerySource<Entry> {
-		return this.cloneWithOp({ kind: 'whereIndexed', predicate })
+	whereIndexed(predicate: IndexedPredicate<Entry>): SyncQuerySource<Entry> {
+		return this.cloneWithOp({
+			kind: 'whereIndexed',
+			predicate: normalizeIndexedPredicate(predicate, 'whereIndexed'),
+		})
 	}
 	select<Output>(selector: (entry: Entry) => Output): SyncQuerySource<Output> {
 		const upstream = this.execute()
@@ -383,20 +395,23 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 	toArray(): Entry[] {
 		return [...this.execute()]
 	}
-	first(predicate?: (entry: Entry) => boolean): Entry {
-		const src = predicate ? whereStage(this.execute(), predicate) : this.execute()
+	first(predicate?: Predicate<Entry>): Entry {
+		const filter = normalizeOptionalPredicate(predicate, 'first')
+		const src = filter ? whereStage(this.execute(), filter) : this.execute()
 		for (const row of src) return row
 		return throwEmpty('first')
 	}
-	firstOrDefault(predicate?: ((entry: Entry) => boolean) | null, dft?: Entry | null): Entry | null {
+	firstOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Entry | null {
 		try {
-			return typeof predicate === 'function' ? this.first(predicate) : this.first()
+			const filter = asPredicate(normalizeOptionalPredicate(predicate, 'firstOrDefault'))
+			return filter ? this.first(filter) : this.first()
 		} catch {
 			return dft ?? null
 		}
 	}
-	single(predicate?: (entry: Entry) => boolean): Entry {
-		const src = predicate ? whereStage(this.execute(), predicate) : this.execute()
+	single(predicate?: Predicate<Entry>): Entry {
+		const filter = normalizeOptionalPredicate(predicate, 'single')
+		const src = filter ? whereStage(this.execute(), filter) : this.execute()
 		let found = false
 		let val: Entry = undefined as unknown as Entry
 		for (const row of src) {
@@ -407,19 +422,18 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		if (!found) throwEmpty('single')
 		return val
 	}
-	singleOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
-		dft?: Entry | null
-	): Entry | null {
+	singleOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Entry | null {
 		try {
-			return typeof predicate === 'function' ? this.single(predicate) : this.single()
+			const filter = asPredicate(normalizeOptionalPredicate(predicate, 'singleOrDefault'))
+			return filter ? this.single(filter) : this.single()
 		} catch (e) {
 			if (e instanceof InvalidOperationException && e.message.includes('more than one')) throw e
 			return dft ?? null
 		}
 	}
-	last(predicate?: (entry: Entry) => boolean): Entry {
-		const src = predicate ? whereStage(this.execute(), predicate) : this.execute()
+	last(predicate?: Predicate<Entry>): Entry {
+		const filter = normalizeOptionalPredicate(predicate, 'last')
+		const src = filter ? whereStage(this.execute(), filter) : this.execute()
 		let found = false
 		let val: Entry = undefined as unknown as Entry
 		for (const row of src) {
@@ -429,9 +443,10 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		if (!found) throwEmpty('last')
 		return val
 	}
-	lastOrDefault(predicate?: ((entry: Entry) => boolean) | null, dft?: Entry | null): Entry | null {
+	lastOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Entry | null {
 		try {
-			return typeof predicate === 'function' ? this.last(predicate) : this.last()
+			const filter = asPredicate(normalizeOptionalPredicate(predicate, 'lastOrDefault'))
+			return filter ? this.last(filter) : this.last()
 		} catch {
 			return dft ?? null
 		}
@@ -452,15 +467,17 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 			return dft ?? null
 		}
 	}
-	any(predicate?: (entry: Entry) => boolean): boolean {
+	any(predicate?: Predicate<Entry>): boolean {
+		const filter = normalizeOptionalPredicate(predicate, 'any')
 		for (const row of this.execute()) {
-			if (!predicate || predicate(row)) return true
+			if (!filter || filter(row)) return true
 		}
 		return false
 	}
-	all(predicate: (entry: Entry) => boolean): boolean {
+	all(predicate: Predicate<Entry>): boolean {
+		const filter = normalizeRequiredPredicate(predicate, 'all')
 		for (const row of this.execute()) {
-			if (!predicate(row)) return false
+			if (!filter(row)) return false
 		}
 		return true
 	}
@@ -480,7 +497,7 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 	}
 	concat(other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
 		// Stays lazy: `other` is yielded at pull time (one-shot `other` consumed once).
-		if (isSyncSource(other)) {
+		if (isSyncSource<Entry>(other)) {
 			return this.cloneWithOp({
 				kind: 'concatAfter',
 				other: other.toArray(),
@@ -618,11 +635,17 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 	prepend(entry: Entry): SyncQuerySource<Entry> {
 		return this.cloneWithOp({ kind: 'prepend', entry })
 	}
-	skipWhile(predicate: (entry: Entry) => boolean): SyncQuerySource<Entry> {
-		return this.cloneWithOp({ kind: 'skipWhile', predicate })
+	skipWhile(predicate: Predicate<Entry>): SyncQuerySource<Entry> {
+		return this.cloneWithOp({
+			kind: 'skipWhile',
+			predicate: normalizeRequiredPredicate(predicate, 'skipWhile'),
+		})
 	}
-	takeWhile(predicate: (entry: Entry) => boolean): SyncQuerySource<Entry> {
-		return this.cloneWithOp({ kind: 'takeWhile', predicate })
+	takeWhile(predicate: Predicate<Entry>): SyncQuerySource<Entry> {
+		return this.cloneWithOp({
+			kind: 'takeWhile',
+			predicate: normalizeRequiredPredicate(predicate, 'takeWhile'),
+		})
 	}
 	skipLast(n: number): SyncQuerySource<Entry> {
 		validateIndexArg('skipLast', n)
@@ -858,7 +881,7 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		return this.select(fn)
 	}
 	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): SyncQuerySource<Output> {
-		return this.where(guard as (entry: Entry) => boolean) as unknown as SyncQuerySource<Output>
+		return this.where(guard as unknown as Predicate<Entry>) as unknown as SyncQuerySource<Output>
 	}
 	average(): number
 	average(selector: (entry: Entry) => number): number
@@ -871,17 +894,19 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 		if (typeof (this.root as Set<Entry>).size === 'number') return (this.root as Set<Entry>).size
 		return null
 	}
-	count(predicate?: (entry: Entry) => boolean): number {
-		if (!predicate) {
+	count(predicate?: Predicate<Entry>): number {
+		const filter = normalizeOptionalPredicate(predicate, 'count')
+		if (!filter) {
 			const fast = this.rootLength()
 			if (fast !== null) return fast
 		}
 		let total = 0
-		for (const row of this.execute()) if (!predicate || predicate(row)) total++
+		for (const row of this.execute()) if (!filter || filter(row)) total++
 		return total
 	}
-	longCount(predicate?: (entry: Entry) => boolean): number {
-		return this.count(predicate)
+	longCount(predicate?: Predicate<Entry>): number {
+		const filter = asPredicate(normalizeOptionalPredicate(predicate, 'longCount'))
+		return filter ? this.count(filter) : this.count()
 	}
 	sum(): number
 	sum(selector: (entry: Entry) => number): number
@@ -990,7 +1015,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	get syncSource(): SyncQuerySource<Entry> {
 		return this.directSource
 	}
-	where(p: (entry: Entry) => boolean): QuerySource<Entry> {
+	where(p: Predicate<Entry>): QuerySource<Entry> {
 		return new MemQuerySource(this.directSource.where(p))
 	}
 	select<Output>(s: (entry: Entry) => Output): QuerySource<Output> {
@@ -1002,22 +1027,22 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	async *[Symbol.asyncIterator](): AsyncGenerator<Entry, void, void> {
 		for (const row of this.directSource.toArray()) yield row
 	}
-	first(p?: (entry: Entry) => boolean): Promise<Entry> {
+	first(p?: Predicate<Entry>): Promise<Entry> {
 		return Promise.resolve(this.directSource.first(p))
 	}
-	firstOrDefault(p?: ((entry: Entry) => boolean) | null, d?: Entry | null): Promise<Entry | null> {
+	firstOrDefault(p?: Predicate<Entry> | null, d?: Entry | null): Promise<Entry | null> {
 		return Promise.resolve(this.directSource.firstOrDefault(p, d))
 	}
-	single(p?: (entry: Entry) => boolean): Promise<Entry> {
+	single(p?: Predicate<Entry>): Promise<Entry> {
 		return Promise.resolve(this.directSource.single(p))
 	}
-	singleOrDefault(p?: ((entry: Entry) => boolean) | null, d?: Entry | null): Promise<Entry | null> {
+	singleOrDefault(p?: Predicate<Entry> | null, d?: Entry | null): Promise<Entry | null> {
 		return Promise.resolve(this.directSource.singleOrDefault(p, d))
 	}
-	last(p?: (entry: Entry) => boolean): Promise<Entry> {
+	last(p?: Predicate<Entry>): Promise<Entry> {
 		return Promise.resolve(this.directSource.last(p))
 	}
-	lastOrDefault(p?: ((entry: Entry) => boolean) | null, d?: Entry | null): Promise<Entry | null> {
+	lastOrDefault(p?: Predicate<Entry> | null, d?: Entry | null): Promise<Entry | null> {
 		return Promise.resolve(this.directSource.lastOrDefault(p, d))
 	}
 	elementAt(i: number): Promise<Entry> {
@@ -1026,10 +1051,10 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	elementAtOrDefault(i: number, d?: Entry | null): Promise<Entry | null> {
 		return Promise.resolve(this.directSource.elementAtOrDefault(i, d))
 	}
-	any(p?: (entry: Entry) => boolean): Promise<boolean> {
+	any(p?: Predicate<Entry>): Promise<boolean> {
 		return Promise.resolve(this.directSource.any(p))
 	}
-	all(p: (entry: Entry) => boolean): Promise<boolean> {
+	all(p: Predicate<Entry>): Promise<boolean> {
 		return Promise.resolve(this.directSource.all(p))
 	}
 	contains(v: Entry): Promise<boolean> {
@@ -1040,10 +1065,13 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		// iterable with a native `toArray` (those aren't query sources; see `isSyncSource`).
 		if (isAsyncSource(o))
 			return ((o as QuerySource<Entry>).toArray() as Promise<Entry[]>).then((rows) =>
-				this.directSource.sequenceEqual(rows)
+				this.directSource.sequenceEqual(rows as IterableRoot<Entry>)
 			)
 		// Sync query sources expose SyncQuerySource (direct `toArray()` rows).
-		if (isSyncSource<Entry>(o)) return Promise.resolve(this.directSource.sequenceEqual(o.toArray()))
+		if (isSyncSource<Entry>(o)) {
+			const rows: Entry[] = (o as SyncQuerySource<Entry>).toArray()
+			return Promise.resolve(this.directSource.sequenceEqual(rows))
+		}
 		return Promise.resolve(this.directSource.sequenceEqual(o as IterableRoot<Entry>))
 	}
 	concat(o: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
@@ -1302,10 +1330,10 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 	average(selector?: (entry: Entry) => number): Promise<number> {
 		return this.avg(selector as (entry: Entry) => number)
 	}
-	count(p?: (entry: Entry) => boolean): Promise<number> {
+	count(p?: Predicate<Entry>): Promise<number> {
 		return Promise.resolve(this.directSource.count(p))
 	}
-	longCount(p?: (entry: Entry) => boolean): Promise<number> {
+	longCount(p?: Predicate<Entry>): Promise<number> {
 		return Promise.resolve(this.directSource.longCount(p))
 	}
 	sum(): Promise<number>

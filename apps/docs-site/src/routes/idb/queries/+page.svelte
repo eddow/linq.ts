@@ -28,6 +28,13 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <p class="text-sm opacity-70 mt-2">A missing index never fails silently: without a keyPath or index match the provider scans the full store rather than throwing or returning partial rows.</p>
 
+<h2 class="text-2xl font-bold mt-8">Partial-object predicates</h2>
+<p class="py-2 opacity-80 text-sm">
+	<code>where</code>, <code>first / single / last</code> (+ <code>OrDefault</code>), <code>any</code>, <code>all</code>, <code>count</code>, and <code>longCount</code> take the same partial objects as in-memory (see <a class="link" href="/core/filtering">Filtering</a>). Equality on the keyPath or a declared index field keeps key-range optimization; multi-field partials use the best single-field range and check the rest client-side with local value-equality. No database opens during composition. See also <a class="link" href="/idb/provider">Provider setup</a>.
+</p>
+
+<Code snippet={codeHtml['core-filter-idb']} />
+
 <h2 class="text-2xl font-bold mt-8">Ordering & paging</h2>
 <p class="py-2 opacity-80 text-sm">
 	<code>orderBy</code> / <code>thenBy</code> / <code>skip</code> / <code>take</code> apply client-side over the cursor stream — there is no server-side sort. <code>reverse()</code> without a preceding <code>orderBy</code> throws: order explicitly first or materialize with <code>toArray()</code>. Joining by store name is rejected — pass a <code>QuerySource</code>, an iterable, or the rows from another store query first.

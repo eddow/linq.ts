@@ -7,6 +7,10 @@ import {
 	isArithmeticOperator,
 	isBooleanStringOperator,
 	isComparisonOperator,
+	isSupportedPartialValue,
+	type Predicate,
+	parsePredicate,
+	snapshotPartial,
 } from '@linq.ts/core/provide'
 import type { Knex } from 'knex'
 
@@ -389,9 +393,109 @@ function likePattern(op: string, search: unknown): string {
  */
 export function toKnexWhere(predicate: DbValue): (query: any) => any {
 	return (query) => {
+		if (predicate instanceof DbAtom && predicate.value === true) return query
 		const expr = toKnexExpr(predicate, true)
 		return query.whereRaw(expr.text, expr.bindings as string[])
 	}
+}
+
+/**
+ * Lower a unary partial-object predicate to a Knex `whereRaw` clause with
+ * composition-time capture. Scalar/null values compile to bound equality
+ * conditions (null → `IS NULL`); structured values reject explicitly at
+ * composition time. Field names are literal top-level keys: dotted names are
+ * quoted as a single identifier via `wrapIdentifier` (unlike `??` bindings,
+ * which the formatter would split into `a`.`b`).
+ *
+ * Empty or undefined-only objects match every row (no condition emitted).
+ * Functions compile via `parsePredicate`; anything else throws.
+ *
+ * @param predicate - `Predicate<Entry>` (function or `Partial<Entry>`)
+ * @returns mutator applying the `WHERE` to a `Knex.QueryBuilder`
+ */
+export function toKnexPartialWhere<Entry>(predicate: Predicate<Entry>): (query: any) => any {
+	if (typeof predicate === 'function') {
+		const parsed = parsePredicate(predicate)
+		if (parsed instanceof DbAtom && parsed.value === true) return (query) => query
+		return toKnexWhere(parsed)
+	}
+	if (predicate !== null && typeof predicate === 'object') {
+		const snap = snapshotPartial(predicate as Partial<Entry>) as [string, unknown][]
+		for (const [field, value] of snap) {
+			if (value !== null && !isSupportedPartialValue(value)) {
+				throw new Error(
+					`Unsupported partial predicate value for field '${field}': only number, string, boolean, and null can be compared; got ${Array.isArray(value) ? 'array' : typeof value}.`
+				)
+			}
+		}
+		if (snap.length === 0) return (query) => query
+		return (query) => {
+			const wrap = (f: string): string =>
+				typeof query?.client?.wrapIdentifier === 'function' ? query.client.wrapIdentifier(f) : '??'
+			for (const [field, value] of snap) {
+				const col = wrap(field)
+				if (value === null) query = query.whereRaw(`${col} IS NULL`)
+				else if (col === '??') query = query.where(field, value as never)
+				else query = query.whereRaw(`${col} = ?`, [value])
+			}
+			return query
+		}
+	}
+	throw new Error('predicate must be a function or a partial object')
+}
+
+/**
+ * Lower a partial-object counterexample probe for `all()`: rows where the
+ * conjunction fails. Null-valued fields mismatch on `IS NOT NULL`; scalar
+ * fields mismatch on `!= value OR IS NULL` (SQL `NULL != ?` yields UNKNOWN,
+ * so the explicit `IS NULL` arm keeps null names as counterexamples, in
+ * agreement with local matching). Empty snapshots have no counterexamples.
+ *
+ * @param predicate - `Predicate<Entry>` (function or `Partial<Entry>`)
+ * @returns mutator restricting the builder to counterexample rows
+ */
+export function toKnexNegatedPartialWhere<Entry>(predicate: Predicate<Entry>): (query: any) => any {
+	if (typeof predicate === 'function') {
+		const expr = toKnexExpr(parsePredicate(predicate), true)
+		return (q) =>
+			q.whereNot((b: Knex.QueryBuilder) => {
+				void b.whereRaw(expr.text, expr.bindings as string[])
+			})
+	}
+	if (predicate !== null && typeof predicate === 'object') {
+		const snap = snapshotPartial(predicate as Partial<Entry>) as [string, unknown][]
+		for (const [field, value] of snap) {
+			if (value !== null && !isSupportedPartialValue(value)) {
+				throw new Error(
+					`Unsupported partial predicate value for field '${field}': only number, string, boolean, and null can be compared; got ${Array.isArray(value) ? 'array' : typeof value}.`
+				)
+			}
+		}
+		return (query) => {
+			if (snap.length === 0) return query.whereRaw('1 = 0')
+			return query.where((b: Knex.QueryBuilder) => {
+				for (const [field, value] of snap) {
+					const wrap = (f: string): string =>
+						typeof query?.client?.wrapIdentifier === 'function'
+							? query.client.wrapIdentifier(f)
+							: '??'
+					if (value === null) {
+						const col = wrap(field)
+						if (col === '??') void b.orWhereNotNull(field)
+						else void b.orWhereRaw(`${col} IS NOT NULL`)
+					} else {
+						const col = wrap(field)
+						if (col === '??') {
+							void b.orWhereNot(field, value as never).orWhereNull(field)
+						} else {
+							void b.orWhereRaw(`${col} != ? OR ${col} IS NULL`, [value as string])
+						}
+					}
+				}
+			})
+		}
+	}
+	throw new Error('predicate must be a function or a partial object')
 }
 
 function isBooleanExpr(node: DbValue): boolean {

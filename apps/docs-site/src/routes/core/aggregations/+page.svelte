@@ -30,6 +30,12 @@ import { codeHtml } from '#lib/snippets.gen.js'
 <div class="mt-2">
 <Code snippet={codeHtml['core-agg-sql']} title="SQL — groupBy lowers to GROUP BY" />
 </div>
+
+<h2 class="text-2xl font-bold mt-6">Partial predicates on counts</h2>
+<p class="text-sm opacity-70 mt-2"><code>count</code> / <code>longCount</code> (and <code>any</code> / <code>all</code>) take the same callback-or-partial predicates as <code>where</code> — see <a class="link" href="/core/filtering">Filtering</a> for the full semantics. Omitted predicates count every row in the current window; empty objects match every row.</p>
+<div class="mt-2">
+<Code snippet={codeHtml['core-filter-partial']} title="ts — count/all with partial objects" />
+</div>
 <DocsNav
 	next={{ href: '/cud-engines', label: 'CUD engines' }}
 	related={[{ href: '/cud-engines', label: 'CUD engines' }]}

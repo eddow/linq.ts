@@ -1,8 +1,28 @@
 import { DbAtom, DbOperator, type DbValue, DbVariable, stableKey } from '@linq.ts/core/provide'
 import { idbKeyRange } from './idb'
 
+/** Count every `&&`-flattened leaf across the composed where predicates. */
+export function countLeaves(predicates: DbValue[]): number {
+	let n = 0
+	const walk = (node: DbValue): void => {
+		if (node instanceof DbOperator && node.operator === '&&') {
+			for (const op of node.operands) walk(op as DbValue)
+			return
+		}
+		n++
+	}
+	for (const p of predicates) walk(p)
+	return n
+}
+
 export function fieldValue(row: unknown, field: string): unknown {
 	if (row === null || typeof row !== 'object') return row
+	const rec = row as Record<string, unknown>
+	// Literal match wins: partial predicates treat dotted names as single
+	// top-level keys (`{ 'a.b': 1 }` matches `row['a.b']`, not `row.a.b`).
+	// Fall back to nested descent so existing function predicates (`u.a.b`)
+	// keep their behavior.
+	if (Object.hasOwn(rec, field)) return rec[field]
 	let cur: unknown = row
 	for (const p of field.split('.')) {
 		if (cur === null || typeof cur !== 'object') return undefined
@@ -30,6 +50,18 @@ function flatten(node: DbValue, out: DbValue[]): void {
 }
 function leafOf(node: DbValue): DbLeaf | null {
 	if (!(node instanceof DbOperator)) return null
+	// Partial predicates lower `null` values to `isNull(column)`: eligible for
+	// key-range extraction only when targeting the keyPath (IndexedDB can
+	// `only(null)` on the primary key; indexes over nullable fields rely on
+	// residual filtering instead — see plan eligibility below).
+	if (node.operator === 'isNull' || node.operator === 'isNotNull') {
+		if (node.operands.length !== 1) return null
+		const target = node.operands[0] as DbValue
+		const field = target instanceof DbVariable && !target.name.startsWith('__') ? target.name : null
+		if (field === null) return null
+		// Only equality-null on a usable field can drive a key range.
+		return node.operator === 'isNull' ? { field, op: '=', value: null } : null
+	}
 	if (!['=', '!=', '<', '>', '<=', '>='].includes(node.operator)) return null
 	if (node.operands.length !== 2) return null
 	const [l, r] = node.operands as DbValue[]

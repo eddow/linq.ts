@@ -18,7 +18,14 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </p>
 
 <Code snippet={codeHtml['knex-sql']} />
+
+<h2 class="text-2xl font-bold mt-8">Partial-object predicates</h2>
+<p class="py-2 opacity-80 text-sm">
+	<code>where</code>, <code>first / single / last</code> (+ <code>OrDefault</code>), <code>any</code>, <code>all</code>, <code>count</code>, and <code>longCount</code> also take partial objects, compiled to bound equality conditions with the same snapshot semantics as in-memory (see <a class="link" href="/core/filtering">Filtering</a>). Collation follows the column/database; structured values reject at composition; <code>all()</code> treats <code>NULL</code> as a counterexample. Client-evaluated fallbacks (post-set-op rows) reuse the same matcher.
+</p>
+
+<Code snippet={codeHtml['core-filter-sql']} />
 <DocsNav
 	next={{ href: '/knex/streaming', label: 'Streaming' }}
-	related={[{ href: '/core/joins', label: 'Joins' }]}
+	related={[{ href: '/core/joins', label: 'Joins' }, { href: '/core/filtering', label: 'Filtering' }]}
 />

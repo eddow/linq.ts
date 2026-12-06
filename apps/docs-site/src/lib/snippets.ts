@@ -103,6 +103,88 @@ const maybe = users.firstOrDefault((u) => u.age > 99) // null, no throw
 
 const hasAdmins = await users.any((u) => u.role === 'admin')`,
 	},
+	'core-filter-partial': {
+		lang: 'ts',
+		code: `// every unary predicate takes a callback or a partial object
+const itAdults = await users
+	.where({ department: 'IT', age: 30 })
+	.toArray()
+
+// undefined fields are ignored; null matches only null;
+// {} (or undefined-only) matches every row
+const noManager = await users.where({ managerId: null }).toArray()
+const everyone = await users.where({}).toArray()
+
+// first / single / last (+ OrDefault) take the same form
+const ada = await users.first({ name: 'Ada' })
+const one = await users.single({ id: 2 }) // throws on 0 or 2+ rows
+const fallback = await users.firstOrDefault({ name: 'Zed' }, { id: -1, name: '?' })
+
+// any / all / count / longCount too — same matching on every provider
+const active = await users.count({ active: true })
+const allIt = await users.all({ department: 'IT' })
+
+// the object is snapshotted when composed: later mutation is ignored
+const ex = { department: 'HR' }
+const q = users.where(ex)
+ex.department = 'IT'
+await q.toArray() // still HR rows`,
+	},
+	'core-filter-sync': {
+		lang: 'ts',
+		code: `// sync-only helpers (in-memory + grouped inners) take partials too
+const top2 = users.syncSource
+	.takeWhile({ active: true })
+	.toArray()
+
+const rest = users.syncSource
+	.skipWhile({ active: true })
+	.toArray()
+
+// whereIndexed ignores the index for object predicates
+const admins = users.syncSource
+	.whereIndexed({ role: 'admin' })
+	.toArray()`,
+	},
+	'core-filter-sql': {
+		lang: 'ts',
+		code: `// same calls, parameterized SQL — composition runs zero queries
+const q = dbq
+	.from<User>('users')
+	.where({ department: 'IT', age: 30 })
+	.take(10)
+q.toSQL() // select * from \`users\` where ... — no query executed
+await q.toArray() // executes
+
+// structured values (objects/arrays) reject explicitly at composition
+dbq.from<User>('users').where({ tags: ['a'] } as never) // throws
+
+// all() treats SQL NULL as a counterexample, like local matching
+await dbq.from<Staff>('staff').all({ managerId: 1 }) // false when a NULL row exists`,
+	},
+	'core-filter-idb': {
+		lang: 'ts',
+		code: `// same calls in the browser; equality on the keyPath (or an
+// index field) lowers to IDBKeyRange, the rest filters client-side
+const rows = await provider
+	.from<User>('users')
+	.where({ id: 3 })
+	.toArray()
+// -> store cursor with IDBKeyRange.only(3)
+
+// wheres after a projection (or join/groupBy) match the NEW shape
+const labels = await provider
+	.from<User>('users')
+	.select((u) => ({ label: u.department }))
+	.where({ label: 'HR' })
+	.toArray()
+
+// take(n) stops the cursor early only when no residual filter or
+// skip stands between the cursor and the take
+for await (const u of provider.from<User>('users').take(5)) {
+	/* ... */
+}`,
+	},
 	'core-projection': {
 		lang: 'ts',
 		code: `const names = await users

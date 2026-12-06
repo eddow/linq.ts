@@ -3,6 +3,7 @@ import {
 	buildHashSet,
 	buildLookup,
 	compareBy,
+	type DbValue,
 	DirectQuerySource,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
@@ -11,9 +12,13 @@ import {
 	type LxValue,
 	lastOrDefaultImpl,
 	MemQuerySource,
+	normalizeOptionalPredicate,
+	normalizeRequiredPredicate,
+	type Predicate,
 	parseObject,
 	parsePredicate,
 	parseScalarLambda,
+	partialToDbValue,
 	type QuerySource,
 	type SyncQuerySource,
 	singleOrDefaultImpl,
@@ -32,8 +37,8 @@ import {
 	idbFactory,
 	openDatabase,
 } from './idb'
-import { buildIDBKeyRange, describePlan, extractKeyRange } from './keyrange'
-import { type IdbOp, materializeOther } from './ops'
+import { buildIDBKeyRange, countLeaves, describePlan, extractKeyRange } from './keyrange'
+import { type IdbOp, isShapeOp, materializeOther } from './ops'
 import type { IndexedDbConfig, IndexedDbDiagnostics, IndexedDbStoreDecl } from './types'
 
 export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
@@ -79,12 +84,25 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			this.diagnostics
 		)
 	}
-	where(predicate: (entry: Entry) => boolean): QuerySource<Entry> {
-		return this.cloneWith({
-			kind: 'where',
-			run: predicate as (row: never) => boolean,
-			parsed: parsePredicate(predicate),
-		})
+	where(predicate: Predicate<Entry>): QuerySource<Entry> {
+		if (typeof predicate === 'function') {
+			const parsed = parsePredicate(predicate)
+			return this.cloneWith({
+				kind: 'where',
+				run: predicate as (row: never) => boolean,
+				parsed,
+			})
+		}
+		if (predicate !== null && typeof predicate === 'object') {
+			const parsed = partialToDbValue(predicate as Partial<Entry>)
+			const filter = normalizeRequiredPredicate(predicate, 'where')
+			return this.cloneWith({
+				kind: 'where',
+				run: filter as (row: never) => boolean,
+				parsed,
+			})
+		}
+		throw new Error('where predicate must be a function or a partial object')
 	}
 	select<Output>(selector: (entry: Entry) => Output): QuerySource<Output> {
 		try {
@@ -107,20 +125,24 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			if (typeof idx.keyPath === 'string') out.set(idx.name, idx.keyPath)
 		return out
 	}
+	private leadingWheres(): { run: (row: never) => boolean; parsed: DbValue }[] {
+		// Only wheres composed before the first shape-changing op address store
+		// rows: they drive key-range extraction and residual filtering. Wheres
+		// after a shape change (select/join/groupBy/…) address the new shape
+		// and are replayed in the sync pipeline instead (see executePipeline).
+		const out: { run: (row: never) => boolean; parsed: DbValue }[] = []
+		for (const o of this.ops) {
+			if (o.kind === 'where') {
+				out.push(o as { run: (row: never) => boolean; parsed: DbValue })
+				continue
+			}
+			if (isShapeOp(o)) break
+		}
+		return out
+	}
 	private async collectCandidates(): Promise<unknown[]> {
 		const decl = this.__decl
-		const whereParsed = this.ops
-			.filter((o) => o.kind === 'where')
-			.map(
-				(o) =>
-					(
-						o as {
-							parsed: import('./ops').IdbOp extends never
-								? never
-								: import('@linq.ts/core/provide').DbValue
-						}
-					).parsed
-			)
+		const whereParsed = this.leadingWheres().map((w) => w.parsed)
 		void decl
 		return this.collectWithParsed(whereParsed as import('@linq.ts/core/provide').DbValue[])
 	}
@@ -140,14 +162,21 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 				)
 			}
 			let cursorLimit: number | null = null
+			// The cursor limit is an optimization only: executePipeline replays
+			// every op (skip/take/order/where/...) over the collected rows, so the
+			// limit must never discard rows the query could return. Stopping the
+			// cursor early is valid only when the cursor yields exactly the
+			// query's rows: no residual where filtering (every where leaf
+			// consumed by the key-range plan), no skip (take-after-skip needs
+			// rows past the skip), and nothing after the take that reshapes rows.
+			const whereCovered =
+				plan !== null &&
+				plan.remaining.length === 0 &&
+				plan.consumed.length === countLeaves(whereParsed)
 			for (const op of this.ops) {
-				if (
-					op.kind === 'skip' ||
-					op.kind === 'where' ||
-					op.kind === 'select' ||
-					op.kind === 'selectScalar'
-				)
+				if (op.kind === 'where' || op.kind === 'select' || op.kind === 'selectScalar') {
 					continue
+				}
 				if (op.kind === 'take') {
 					cursorLimit = cursorLimit === null ? op.n : Math.min(cursorLimit, op.n)
 					continue
@@ -155,6 +184,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 				cursorLimit = null
 				break
 			}
+			if (!whereCovered) cursorLimit = null
 			if (dir) dir.takeLimit = cursorLimit
 			const range = plan ? buildIDBKeyRange(plan) : undefined
 			const indexName = plan?.indexName ?? null
@@ -220,7 +250,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 	}
 	async executePipeline(): Promise<unknown[]> {
 		const candidates = await this.collectCandidates()
-		const whereOps = this.ops.filter((o) => o.kind === 'where') as {
+		const whereOps = this.leadingWheres() as {
 			run: (row: never) => boolean
 			parsed: import('@linq.ts/core/provide').DbValue
 		}[]
@@ -240,9 +270,19 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			rows as Iterable<unknown>,
 			[]
 		)
+		// Wheres before the first shape change were already applied as the
+		// residual above; wheres after a shape change (select/join/groupBy/…)
+		// address the new shape and are applied here, in order, via their
+		// closures (user function or snapshot matcher).
+		const leading = new Set<unknown>(this.leadingWheres() as unknown[])
 		for (const op of this.ops) {
 			switch (op.kind) {
 				case 'where':
+					if (!(leading as Set<object>).has(op as object)) {
+						sync = sync.where(
+							op.run as unknown as (row: unknown) => boolean
+						) as SyncQuerySource<unknown>
+					}
 					break
 				case 'select':
 				case 'selectScalar':
@@ -363,41 +403,52 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		const rows = await this.executePipeline()
 		for (const row of rows) yield row as Entry
 	}
-	async first(predicate?: (entry: Entry) => boolean): Promise<Entry> {
-		const q = predicate ? (this.where(predicate) as IndexedDbQuerySource<Entry>) : this
+	private filtered(
+		predicate: Predicate<Entry> | null | undefined,
+		op: string
+	): IndexedDbQuerySource<Entry> {
+		const filter = normalizeOptionalPredicate(predicate, op)
+		if (!filter) return this
+		// Normalize the ORIGINAL predicate to IR (functions compile via
+		// parsePredicate, objects via partialToDbValue) and pair it with the
+		// already-normalized matcher. `where(filter)` cannot be reused here:
+		// the compiled closure is not parseable source.
+		const parsed =
+			typeof predicate === 'function'
+				? parsePredicate(predicate)
+				: partialToDbValue(predicate as Partial<Entry>)
+		return this.cloneWith({
+			kind: 'where',
+			run: filter as (row: never) => boolean,
+			parsed,
+		})
+	}
+	async first(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q = this.filtered(predicate, 'first')
 		const rows = await q.cloneWith({ kind: 'take', n: 1 }).executePipeline()
 		if (rows.length === 0) throwEmpty('first')
 		return rows[0] as Entry
 	}
-	firstOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
-		dft?: Entry | null
-	): Promise<Entry | null> {
+	firstOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
 		return firstOrDefaultImpl(this, predicate, dft)
 	}
-	async single(predicate?: (entry: Entry) => boolean): Promise<Entry> {
-		const q = predicate ? (this.where(predicate) as IndexedDbQuerySource<Entry>) : this
+	async single(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q = this.filtered(predicate, 'single')
 		const rows = await q.cloneWith({ kind: 'take', n: 2 }).executePipeline()
 		if (rows.length === 0) throwEmpty('single')
 		if (rows.length > 1) throwMoreThanOne('single')
 		return rows[0] as Entry
 	}
-	singleOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
-		dft?: Entry | null
-	): Promise<Entry | null> {
+	singleOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
 		return singleOrDefaultImpl(this, predicate, dft)
 	}
-	async last(predicate?: (entry: Entry) => boolean): Promise<Entry> {
-		const q = predicate ? (this.where(predicate) as IndexedDbQuerySource<Entry>) : this
+	async last(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q = this.filtered(predicate, 'last')
 		const rows = await q.executePipeline()
 		if (rows.length === 0) throwEmpty('last')
 		return rows[rows.length - 1] as Entry
 	}
-	lastOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
-		dft?: Entry | null
-	): Promise<Entry | null> {
+	lastOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
 		return lastOrDefaultImpl(this, predicate, dft)
 	}
 	async elementAt(index: number): Promise<Entry> {
@@ -409,13 +460,14 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 	elementAtOrDefault(index: number, dft?: Entry | null): Promise<Entry | null> {
 		return elementAtOrDefaultImpl(this, index, dft)
 	}
-	async any(predicate?: (entry: Entry) => boolean): Promise<boolean> {
-		const q = predicate ? (this.where(predicate) as IndexedDbQuerySource<Entry>) : this
+	async any(predicate?: Predicate<Entry>): Promise<boolean> {
+		const q = this.filtered(predicate, 'any')
 		return (await q.cloneWith({ kind: 'take', n: 1 }).executePipeline()).length > 0
 	}
-	async all(predicate: (entry: Entry) => boolean): Promise<boolean> {
+	async all(predicate: Predicate<Entry>): Promise<boolean> {
+		const filter = normalizeRequiredPredicate(predicate, 'all')
 		for (const row of await this.executePipeline())
-			if (!(predicate as (r: unknown) => boolean)(row)) return false
+			if (!(filter as (r: unknown) => boolean)(row)) return false
 		return true
 	}
 	async contains(value: Entry): Promise<boolean> {
@@ -675,11 +727,11 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			{ kind: 'ofType', run: guard as (row: never) => boolean },
 		])
 	}
-	count(predicate?: (entry: Entry) => boolean): Promise<number> {
-		const q = predicate ? (this.where(predicate) as IndexedDbQuerySource<Entry>) : this
+	count(predicate?: Predicate<Entry>): Promise<number> {
+		const q = this.filtered(predicate, 'count')
 		return q.executePipeline().then((rows) => rows.length)
 	}
-	longCount(predicate?: (entry: Entry) => boolean): Promise<number> {
+	longCount(predicate?: Predicate<Entry>): Promise<number> {
 		return this.count(predicate)
 	}
 	sum(): Promise<number>

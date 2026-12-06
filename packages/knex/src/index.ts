@@ -18,7 +18,10 @@ import {
 	type LxValue,
 	lastOrDefaultImpl,
 	type Match,
+	normalizeOptionalPredicate,
+	normalizeRequiredPredicate,
 	type Patch,
+	type Predicate,
 	parseBinaryObject,
 	parseBinaryPredicate,
 	parseGroupJoinResult,
@@ -53,11 +56,12 @@ import {
 	toKnexGroupBy,
 	toKnexGroupJoin,
 	toKnexJoin,
+	toKnexNegatedPartialWhere,
 	toKnexOrderChain,
+	toKnexPartialWhere,
 	toKnexSelect,
 	toKnexSelectScalar,
 	toKnexSetOp,
-	toKnexWhere,
 } from './engine'
 
 function unwrapScalar(rows: Record<string, unknown>[]): unknown[] {
@@ -178,8 +182,8 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		}
 		return postProcessKnexQuery(this.state.query.clone()) as Promise<Entry[]>
 	}
-	where(predicate: (entry: Entry) => boolean): QuerySource<Entry> {
-		return this.cloneWith(toKnexWhere(parsePredicate(predicate)))
+	where(predicate: Predicate<Entry>): QuerySource<Entry> {
+		return this.cloneWith(toKnexPartialWhere(predicate))
 	}
 	select<Output>(selector: (entry: Entry) => Output): QuerySource<Output> {
 		try {
@@ -247,25 +251,24 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 	private async probe(limit: number): Promise<Entry[]> {
 		return postProcessKnexQuery<Entry>(this.state.query.clone().limit(limit))
 	}
-	async first(predicate?: (entry: Entry) => boolean): Promise<Entry> {
-		const q = predicate
-			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Entry>)
-			: this
+	async first(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q =
+			predicate === undefined || predicate === null
+				? this
+				: (this.cloneWith(toKnexPartialWhere(predicate)) as KnexQuerySource<Entry>)
 		const rows = await q.probe(1)
 		if (rows.length === 0)
 			throw new InvalidOperationException('Sequence contains no elements (first)')
 		return rows[0]
 	}
-	firstOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
-		dft?: Entry | null
-	): Promise<Entry | null> {
+	firstOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
 		return firstOrDefaultImpl(this, predicate, dft)
 	}
-	async single(predicate?: (entry: Entry) => boolean): Promise<Entry> {
-		const q = predicate
-			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Entry>)
-			: this
+	async single(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q =
+			predicate === undefined || predicate === null
+				? this
+				: (this.cloneWith(toKnexPartialWhere(predicate)) as KnexQuerySource<Entry>)
 		const rows = await q.probe(2)
 		if (rows.length === 0)
 			throw new InvalidOperationException('Sequence contains no elements (single)')
@@ -273,16 +276,14 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 			throw new InvalidOperationException('Sequence contains more than one element (single)')
 		return rows[0]
 	}
-	singleOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
-		dft?: Entry | null
-	): Promise<Entry | null> {
+	singleOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
 		return singleOrDefaultImpl(this, predicate, dft)
 	}
-	async last(predicate?: (entry: Entry) => boolean): Promise<Entry> {
-		const q = predicate
-			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Entry>)
-			: this
+	async last(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q =
+			predicate === undefined || predicate === null
+				? this
+				: (this.cloneWith(toKnexPartialWhere(predicate)) as KnexQuerySource<Entry>)
 		if (q.state.orders.length === 0) {
 			// Unordered: COUNT probe, then the last row by offset — never
 			// materialize the full set. Empty table throws InvalidOperation.
@@ -306,10 +307,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 			throw new InvalidOperationException('Sequence contains no elements (last)')
 		return rows[0]
 	}
-	lastOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
-		dft?: Entry | null
-	): Promise<Entry | null> {
+	lastOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
 		return lastOrDefaultImpl(this, predicate, dft)
 	}
 	async elementAt(index: number): Promise<Entry> {
@@ -323,26 +321,24 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 	elementAtOrDefault(index: number, dft?: Entry | null): Promise<Entry | null> {
 		return elementAtOrDefaultImpl(this, index, dft)
 	}
-	async any(predicate?: (entry: Entry) => boolean): Promise<boolean> {
-		const base = predicate
-			? (this.cloneWith(toKnexWhere(parsePredicate(predicate))) as KnexQuerySource<Entry>)
-			: this
+	async any(predicate?: Predicate<Entry>): Promise<boolean> {
+		const base =
+			predicate === undefined || predicate === null
+				? this
+				: (this.cloneWith(toKnexPartialWhere(predicate)) as KnexQuerySource<Entry>)
 		const rows = await (base.state.query
 			.clone()
 			.select((base.knex as Knex).raw('1 as v'))
 			.limit(1) as Promise<unknown[]>)
 		return rows.length > 0
 	}
-	async all(predicate: (entry: Entry) => boolean): Promise<boolean> {
+	async all(predicate: Predicate<Entry>): Promise<boolean> {
 		const neg = await this.negated(predicate)
 		return neg.length === 0
 	}
-	private async negated(predicate: (entry: Entry) => boolean): Promise<Entry[]> {
-		const expr = toKnexExpr(parsePredicate(predicate), true)
-		const q = this.state.query.clone()
-		q.whereNot((b: Knex.QueryBuilder) => {
-			void b.whereRaw(expr.text, expr.bindings as string[])
-		})
+	private async negated(predicate: Predicate<Entry>): Promise<Entry[]> {
+		const mutator = toKnexNegatedPartialWhere(predicate)
+		const q = mutator(this.state.query.clone()) as Knex.QueryBuilder
 		return postProcessKnexQuery<Entry>(q.limit(1))
 	}
 	async contains(value: Entry): Promise<boolean> {
@@ -1033,16 +1029,15 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 			)
 		}
 	}
-	async count(predicate?: (entry: Entry) => boolean): Promise<number> {
+	async count(predicate?: Predicate<Entry>): Promise<number> {
 		const base = this.aggregateBase()
-		if (predicate) {
-			const e = toKnexExpr(parsePredicate(predicate), true)
-			base.whereRaw(e.text, e.bindings as string[])
+		if (predicate !== undefined && predicate !== null) {
+			toKnexPartialWhere(predicate)(base)
 		}
 		const r = await base.count('* as count').first()
 		return Number(r?.count ?? 0)
 	}
-	longCount(predicate?: (entry: Entry) => boolean): Promise<number> {
+	longCount(predicate?: Predicate<Entry>): Promise<number> {
 		return this.count(predicate)
 	}
 	private aggregateBase(): Knex.QueryBuilder {
@@ -1199,8 +1194,9 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 		if (this.cache === null) this.cache = await this.fn()
 		return this.cache
 	}
-	where(_p: (entry: T) => boolean): QuerySource<T> {
-		return KnexClientRowsQuerySource.fromSync(this, (s) => s.where(_p))
+	where(_p: Predicate<T>): QuerySource<T> {
+		const filter = normalizeRequiredPredicate(_p as Predicate<T>, 'where')
+		return KnexClientRowsQuerySource.fromSync(this, (s) => s.where(filter as (row: T) => boolean))
 	}
 	select<O>(_s: (entry: T) => O): QuerySource<O> {
 		return KnexClientRowsQuerySource.fromSync(this, (s) =>
@@ -1213,21 +1209,26 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 	async *[Symbol.asyncIterator](): AsyncGenerator<T, void, void> {
 		for (const row of await this.rows()) yield row
 	}
-	async first(): Promise<T> {
+	async first(predicate?: Predicate<T>): Promise<T> {
+		const filter = normalizeOptionalPredicate(predicate, 'first')
 		const r = await this.rows()
-		if (r.length === 0) throw new InvalidOperationException('Sequence contains no elements (first)')
-		return r[0]
+		const row = filter ? r.find(filter) : r[0]
+		if (row === undefined)
+			throw new InvalidOperationException('Sequence contains no elements (first)')
+		return row
 	}
-	async single(): Promise<T> {
-		const r = await this.rows()
+	async single(predicate?: Predicate<T>): Promise<T> {
+		const filter = normalizeOptionalPredicate(predicate, 'single')
+		const r = filter ? (await this.rows()).filter(filter) : await this.rows()
 		if (r.length === 0)
 			throw new InvalidOperationException('Sequence contains no elements (single)')
 		if (r.length > 1)
 			throw new InvalidOperationException('Sequence contains more than one element (single)')
 		return r[0]
 	}
-	async last(): Promise<T> {
-		const r = await this.rows()
+	async last(predicate?: Predicate<T>): Promise<T> {
+		const filter = normalizeOptionalPredicate(predicate, 'last')
+		const r = filter ? (await this.rows()).filter(filter) : await this.rows()
 		if (r.length === 0) throw new InvalidOperationException('Sequence contains no elements (last)')
 		return r[r.length - 1]
 	}
@@ -1237,30 +1238,35 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 			throw new InvalidOperationException(`Index ${i} is out of range (elementAt)`)
 		return r[i]
 	}
-	async any(p?: (entry: T) => boolean): Promise<boolean> {
+	async any(p?: Predicate<T>): Promise<boolean> {
+		const filter = normalizeOptionalPredicate(p, 'any')
 		const r = await this.rows()
-		return p ? r.some(p) : r.length > 0
+		return filter ? r.some(filter) : r.length > 0
 	}
-	async all(p: (entry: T) => boolean): Promise<boolean> {
-		return (await this.rows()).every(p)
+	async all(p: Predicate<T>): Promise<boolean> {
+		const filter = normalizeRequiredPredicate(p, 'all')
+		return (await this.rows()).every(filter)
 	}
 	async contains(v: T): Promise<boolean> {
 		return (await this.rows()).some((x) => JSON.stringify(x) === JSON.stringify(v))
 	}
-	firstOrDefault(predicate?: ((entry: T) => boolean) | null, dft?: T | null): Promise<T | null> {
+	firstOrDefault(predicate?: Predicate<T> | null, dft?: T | null): Promise<T | null> {
 		return firstOrDefaultImpl(this, predicate, dft)
 	}
-	singleOrDefault(predicate?: ((entry: T) => boolean) | null, dft?: T | null): Promise<T | null> {
+	singleOrDefault(predicate?: Predicate<T> | null, dft?: T | null): Promise<T | null> {
 		return singleOrDefaultImpl(this, predicate, dft)
 	}
-	lastOrDefault(predicate?: ((entry: T) => boolean) | null, dft?: T | null): Promise<T | null> {
+	lastOrDefault(predicate?: Predicate<T> | null, dft?: T | null): Promise<T | null> {
 		return lastOrDefaultImpl(this, predicate, dft)
 	}
 	elementAtOrDefault(index: number, dft?: T | null): Promise<T | null> {
 		return elementAtOrDefaultImpl(this, index, dft)
 	}
-	whereIndexed(_p: (entry: T, index: number) => boolean): QuerySource<T> {
-		return KnexClientRowsQuerySource.fromSync(this, (s) => s.whereIndexed(_p))
+	whereIndexed(_p: Predicate<T>): QuerySource<T> {
+		const filter = normalizeRequiredPredicate(_p as unknown as Predicate<T>, 'whereIndexed')
+		return KnexClientRowsQuerySource.fromSync(this, (s) =>
+			s.whereIndexed(filter as unknown as (row: T, index: number) => boolean)
+		)
 	}
 	selectIndexed<Output>(_s: (entry: T, index: number) => Output): QuerySource<Output> {
 		return KnexClientRowsQuerySource.fromSync(this, (s) =>
@@ -1447,9 +1453,10 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
 		)
 	}
-	async count(p?: (entry: T) => boolean): Promise<number> {
+	async count(p?: Predicate<T>): Promise<number> {
+		const filter = normalizeOptionalPredicate(p, 'count')
 		const r = await this.rows()
-		return p ? r.filter(p).length : r.length
+		return filter ? r.filter(filter).length : r.length
 	}
 	async sum(s?: (entry: T) => number): Promise<number> {
 		const r = await this.rows()
@@ -1509,7 +1516,7 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 	async toList(): Promise<T[]> {
 		return this.rows()
 	}
-	longCount(p?: (entry: T) => boolean): Promise<number> {
+	longCount(p?: Predicate<T>): Promise<number> {
 		return this.count(p)
 	}
 	aggregateBy<Key, Acc>(

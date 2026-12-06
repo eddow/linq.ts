@@ -1,4 +1,5 @@
 import type { LxValue } from './lx-types'
+import { DbAtom, DbOperator, type DbValue, DbVariable } from './lx-types'
 
 export type JoinKind = 'inner' | 'left'
 
@@ -113,6 +114,212 @@ type Await<Async extends boolean, T> = Async extends true ? Promise<T> : T
 /** Same flavour as the receiver: `QuerySource` when async, `SyncQuerySource` when sync. */
 type SameFlavor<Async extends boolean, T> = Async extends true ? QuerySource<T> : SyncQuerySource<T>
 
+/**
+ * Unary read predicate: a callback or a partial-object example.
+ *
+ * Object form AND-matches its own enumerable string fields (`undefined`
+ * omitted, `null` matches only `null`, otherwise `stableKey` value-equality),
+ * consistent with CUD `Match`. `{}` (or undefined-only) matches every row.
+ * Field names are literal top-level keys — including names containing dots.
+ * Inputs are snapshotted at composition/terminal time so later mutation of
+ * the example object cannot change a deferred query.
+ *
+ * The object half is only offered for non-array entries: `Partial` over an
+ * array collapses to the array itself, which would both accept nonsense
+ * (`where([1, 2])`) and break `QuerySource<X>` → `QuerySource<unknown>`
+ * assignability through `chunk()` (`SyncQuerySource<Entry[]>`). Array and
+ * scalar rows keep the callback form.
+ *
+ * @example
+ * ```ts
+ * where({ name: 'Ada', active: true })
+ * first({ id: 1 })
+ * ```
+ */
+export type Predicate<Entry> = [Entry] extends [readonly unknown[]]
+	? (entry: Entry) => boolean
+	: ((entry: Entry) => boolean) | Partial<Entry>
+/**
+ * Indexed read predicate for `whereIndexed`: a callback or a partial-object
+ * example. Object form ignores the index and matches like {@link Predicate}.
+ * Like {@link Predicate}, the object half is only offered for non-array entries.
+ */
+export type IndexedPredicate<Entry> = [Entry] extends [readonly unknown[]]
+	? (entry: Entry, index: number) => boolean
+	: ((entry: Entry, index: number) => boolean) | Partial<Entry>
+
+/** Clone one partial value so composition-time capture survives later mutation. */
+function clonePartialValue<T>(value: T): T {
+	if (value !== null && typeof value === 'object') {
+		const sc = (globalThis as { structuredClone?: <V>(v: V) => V }).structuredClone
+		if (typeof sc === 'function') {
+			try {
+				return sc(value)
+			} catch {
+				// fall through to JSON clone
+			}
+		}
+		return JSON.parse(JSON.stringify(value)) as T
+	}
+	return value
+}
+
+/**
+ * Snapshot a partial predicate's defined own enumerable string fields,
+ * cloning values so later mutation cannot change the composed query.
+ * `undefined` values are omitted; `null` is preserved (matches only null).
+ */
+export function snapshotPartial<Entry>(partial: Partial<Entry>): [string, unknown][] {
+	if (partial === null || typeof partial !== 'object') return []
+	const out: [string, unknown][] = []
+	for (const [key, value] of Object.entries(partial as Record<string, unknown>)) {
+		if (value === undefined) continue
+		out.push([key, clonePartialValue(value)])
+	}
+	return out
+}
+
+/**
+ * Local matcher for a snapshotted partial: conjunction over literal
+ * top-level fields, `null` matching only `null`, otherwise `stableKey`
+ * value-equality. Empty snapshots match every row.
+ */
+export function matchesSnapshot<Entry>(
+	row: Entry,
+	snapshot: ReadonlyArray<readonly [string, unknown]>
+): boolean {
+	for (const [key, wanted] of snapshot) {
+		const actual =
+			row !== null && typeof row === 'object' ? (row as Record<string, unknown>)[key] : undefined
+		if (wanted === null) {
+			if (actual !== null) return false
+			continue
+		}
+		if (stableKey(actual) !== stableKey(wanted)) return false
+	}
+	return true
+}
+
+/**
+ * Normalize an optional unary predicate: `null`/`undefined` → `undefined`
+ * (unfiltered), functions pass through, partial objects compile to a
+ * snapshot matcher. Anything else throws.
+ */
+export function normalizeOptionalPredicate<Entry>(
+	predicate?: Predicate<Entry> | null,
+	op = 'predicate'
+): ((entry: Entry) => boolean) | undefined {
+	if (predicate === undefined || predicate === null) return undefined
+	if (typeof predicate === 'function') return predicate as (entry: Entry) => boolean
+	if (typeof predicate === 'object') {
+		const snap = snapshotPartial(predicate as Partial<Entry>)
+		return (row: Entry) => matchesSnapshot(row, snap)
+	}
+	throw new Error(`${op} must be a function or a partial object`)
+}
+
+/**
+ * Normalize a required unary predicate: functions pass through, partial
+ * objects compile to a snapshot matcher. `null`/`undefined`/other throws.
+ */
+export function normalizeRequiredPredicate<Entry>(
+	predicate: Predicate<Entry>,
+	op = 'predicate'
+): (entry: Entry) => boolean {
+	if (typeof predicate === 'function') return predicate as (entry: Entry) => boolean
+	if (predicate !== null && typeof predicate === 'object') {
+		const snap = snapshotPartial(predicate as Partial<Entry>)
+		return (row: Entry) => matchesSnapshot(row, snap)
+	}
+	throw new Error(`${op} must be a function or a partial object`)
+}
+
+/** Whether a partial value can be bound as a SQL/equality comparison operand. */
+export function isSupportedPartialValue(value: unknown): value is number | string | boolean | null {
+	if (value === null) return true
+	const t = typeof value
+	return t === 'number' || t === 'string' || t === 'boolean'
+}
+
+/**
+ * Lower a snapshotted partial to `DbValue` IR for SQL/IndexedDB providers:
+ * conjunction of `=` (or `isNull` for null) over literal column names.
+ * Empty snapshots lower to `DbAtom(true)` (match every row).
+ * @throws on structured values (objects/arrays) that SQL cannot compare reliably.
+ */
+export function snapshotToDbValue(snapshot: ReadonlyArray<readonly [string, unknown]>): DbValue {
+	if (snapshot.length === 0) return new DbAtom(true)
+	const leaves: DbValue[] = snapshot.map(([field, value]) => {
+		const column = new DbVariable(field, {})
+		if (value === null) return new DbOperator('isNull', column)
+		if (isSupportedPartialValue(value)) return new DbOperator('=', column, new DbAtom(value))
+		throw new Error(
+			`Unsupported partial predicate value for field '${field}': only number, string, boolean, and null can be compared; got ${Array.isArray(value) ? 'array' : typeof value}.`
+		)
+	})
+	if (leaves.length === 1) return leaves[0] as DbValue
+	return new DbOperator('&&', ...leaves)
+}
+
+/**
+ * Lower a partial-object predicate to `DbValue` IR with composition-time
+ * capture: snapshots (and clones) inputs before lowering, so later mutation
+ * cannot change the composed query.
+ */
+export function partialToDbValue<Entry>(partial: Partial<Entry>): DbValue {
+	return snapshotToDbValue(snapshotPartial(partial))
+}
+
+/**
+ * Normalize an optional unary predicate to its `DbValue` IR plus emptiness:
+ * `null`/`undefined` → `undefined` (unfiltered), functions compile via
+ * `parsePredicate`, partial objects lower via {@link partialToDbValue} with
+ * capture. Empty objects lower to `DbAtom(true)`; callers compiling `where`
+ * should skip emitting a condition, while `all()` negation must treat it as
+ * a counterexample-free (vacuous) match.
+ */
+export function normalizePredicateToDbValue<Entry>(
+	predicate: Predicate<Entry> | null | undefined,
+	parseFn: (fn: (entry: Entry) => boolean) => DbValue,
+	op = 'predicate'
+): DbValue | undefined {
+	if (predicate === undefined || predicate === null) return undefined
+	if (typeof predicate === 'function') return parseFn(predicate as (entry: Entry) => boolean)
+	if (typeof predicate === 'object') return partialToDbValue(predicate as Partial<Entry>)
+	throw new Error(`${op} must be a function or a partial object`)
+}
+
+/**
+ * Reinterpret a normalized optional filter as its source predicate: the
+ * normalizer passes functions through unchanged and compiles objects to an
+ * equivalent matcher, so the filter satisfies `Predicate<Entry>` for
+ * follow-up calls (e.g. an `OrDefault` wrapper delegating to its throwing
+ * variant after validation). The conditional in `Predicate` (function-only
+ * for array entries) is opaque to the checker for generic `Entry`; the
+ * runtime validation in the normalizer is what makes this sound.
+ */
+export function asPredicate<Entry>(
+	filter: ((entry: Entry) => boolean) | undefined
+): Predicate<Entry> | undefined {
+	return filter as unknown as Predicate<Entry> | undefined
+}
+
+/**
+ * Normalize an optional indexed predicate (`whereIndexed`): object form
+ * ignores the index and matches like {@link Predicate}.
+ */
+export function normalizeIndexedPredicate<Entry>(
+	predicate: IndexedPredicate<Entry>,
+	op = 'predicate'
+): (entry: Entry, index: number) => boolean {
+	if (typeof predicate === 'function') return predicate as (entry: Entry, index: number) => boolean
+	if (predicate !== null && typeof predicate === 'object') {
+		const snap = snapshotPartial(predicate as Partial<Entry>)
+		return (row: Entry) => matchesSnapshot(row, snap)
+	}
+	throw new Error(`${op} must be a function or a partial object`)
+}
+
 /** Single shape shared by async (`QuerySource`) and sync (`SyncQuerySource`) sequences.
  * `Async=true` awaits terminals; `Async=false` returns values directly.
  * Group inners stay `SyncQuerySource` in both flavours: the selector is compiled (Knex) or run inline (Array), never awaited.
@@ -130,29 +337,26 @@ interface QueryShape<Entry, Async extends boolean, Self> {
 	readonly owner: object
 	/** Type-only entry witness shared by query and writable sources. */
 	readonly entry?: Entry
-	where(predicate: (entry: Entry) => boolean): Self
+	where(predicate: Predicate<Entry>): Self
 	select<Output>(selector: (entry: Entry) => Output): SameFlavor<Async, Output>
 	toArray(): Await<Async, Entry[]>
 	/** Row-by-row iteration without full buffering (cursor on remote providers). */
-	first(predicate?: (entry: Entry) => boolean): Await<Async, Entry>
+	first(predicate?: Predicate<Entry>): Await<Async, Entry>
 	firstOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
+		predicate?: Predicate<Entry> | null,
 		dft?: Entry | null
 	): Await<Async, Entry | null>
-	single(predicate?: (entry: Entry) => boolean): Await<Async, Entry>
+	single(predicate?: Predicate<Entry>): Await<Async, Entry>
 	singleOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
+		predicate?: Predicate<Entry> | null,
 		dft?: Entry | null
 	): Await<Async, Entry | null>
-	last(predicate?: (entry: Entry) => boolean): Await<Async, Entry>
-	lastOrDefault(
-		predicate?: ((entry: Entry) => boolean) | null,
-		dft?: Entry | null
-	): Await<Async, Entry | null>
+	last(predicate?: Predicate<Entry>): Await<Async, Entry>
+	lastOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Await<Async, Entry | null>
 	elementAt(index: number): Await<Async, Entry>
 	elementAtOrDefault(index: number, dft?: Entry | null): Await<Async, Entry | null>
-	any(predicate?: (entry: Entry) => boolean): Await<Async, boolean>
-	all(predicate: (entry: Entry) => boolean): Await<Async, boolean>
+	any(predicate?: Predicate<Entry>): Await<Async, boolean>
+	all(predicate: Predicate<Entry>): Await<Async, boolean>
 	contains(value: Entry): Await<Async, boolean>
 	sequenceEqual(other: Self | IterableRoot<Entry>): Await<Async, boolean>
 	unionBy<Key>(other: Self | IterableRoot<Entry>, keySelector: (entry: Entry) => Key): Self
@@ -216,8 +420,8 @@ interface QueryShape<Entry, Async extends boolean, Self> {
 	toList(): Await<Async, Entry[]>
 	cast<Output>(fn: (entry: Entry) => Output): SameFlavor<Async, Output>
 	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): SameFlavor<Async, Output>
-	count(predicate?: (entry: Entry) => boolean): Await<Async, number>
-	longCount(predicate?: (entry: Entry) => boolean): Await<Async, number>
+	count(predicate?: Predicate<Entry>): Await<Async, number>
+	longCount(predicate?: Predicate<Entry>): Await<Async, number>
 	/** `sum()` with no selector folds the row itself — number rows only
 	 * (`sum(u => u)` is the same call). A non-number selector return is a
 	 * type error on every provider, not a Knex-only runtime throw. */
@@ -254,13 +458,13 @@ export interface QuerySource<Entry> extends QueryShape<Entry, true, QuerySource<
  * these, they simply don't exist on `QuerySource`.
  */
 export interface SyncQuerySource<Entry> extends QueryShape<Entry, false, SyncQuerySource<Entry>> {
-	whereIndexed(predicate: (entry: Entry, index: number) => boolean): SyncQuerySource<Entry>
+	whereIndexed(predicate: IndexedPredicate<Entry>): SyncQuerySource<Entry>
 	selectIndexed<Output>(selector: (entry: Entry, index: number) => Output): SyncQuerySource<Output>
 	reverse(): SyncQuerySource<Entry>
 	append(entry: Entry): SyncQuerySource<Entry>
 	prepend(entry: Entry): SyncQuerySource<Entry>
-	skipWhile(predicate: (entry: Entry) => boolean): SyncQuerySource<Entry>
-	takeWhile(predicate: (entry: Entry) => boolean): SyncQuerySource<Entry>
+	skipWhile(predicate: Predicate<Entry>): SyncQuerySource<Entry>
+	takeWhile(predicate: Predicate<Entry>): SyncQuerySource<Entry>
 	skipLast(n: number): SyncQuerySource<Entry>
 	takeLast(n: number): SyncQuerySource<Entry>
 	chunk(size: number): SyncQuerySource<Entry[]>
@@ -305,11 +509,11 @@ export interface QueryProvider {
  * no `protected source: any`, no `get knex()` leak into core. */
 export function firstOrDefaultImpl<Entry>(
 	source: Pick<QuerySource<Entry>, 'first'>,
-	predicate?: ((entry: Entry) => boolean) | null,
+	predicate?: Predicate<Entry> | null,
 	dft?: Entry | null
 ): Promise<Entry | null> {
 	try {
-		const p = typeof predicate === 'function' ? predicate : undefined
+		const p = asPredicate(normalizeOptionalPredicate(predicate, 'firstOrDefault'))
 		return (p ? source.first(p) : source.first()).catch(() => dft ?? null)
 	} catch {
 		return Promise.resolve(dft ?? null)
@@ -318,11 +522,11 @@ export function firstOrDefaultImpl<Entry>(
 
 export function singleOrDefaultImpl<Entry>(
 	source: Pick<QuerySource<Entry>, 'single'>,
-	predicate?: ((entry: Entry) => boolean) | null,
+	predicate?: Predicate<Entry> | null,
 	dft?: Entry | null
 ): Promise<Entry | null> {
 	try {
-		const p = typeof predicate === 'function' ? predicate : undefined
+		const p = asPredicate(normalizeOptionalPredicate(predicate, 'singleOrDefault'))
 		return (p ? source.single(p) : source.single()).catch((e) => {
 			if (e instanceof InvalidOperationException && e.message.includes('more than one')) throw e
 			return dft ?? null
@@ -335,11 +539,11 @@ export function singleOrDefaultImpl<Entry>(
 
 export function lastOrDefaultImpl<Entry>(
 	source: Pick<QuerySource<Entry>, 'last'>,
-	predicate?: ((entry: Entry) => boolean) | null,
+	predicate?: Predicate<Entry> | null,
 	dft?: Entry | null
 ): Promise<Entry | null> {
 	try {
-		const p = typeof predicate === 'function' ? predicate : undefined
+		const p = asPredicate(normalizeOptionalPredicate(predicate, 'lastOrDefault'))
 		return (p ? source.last(p) : source.last()).catch(() => dft ?? null)
 	} catch {
 		return Promise.resolve(dft ?? null)
